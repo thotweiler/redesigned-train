@@ -1,0 +1,178 @@
+// Rebuild: derive the whole story state from the chat. Never saves state as a blob; never
+// rolls dice; never calls an LLM. Deterministic for the same chat, header and persona.
+// See docs/phase-1-design.md sections 4-5.
+
+import { DEFAULT_FIELD_RULES, mergeFieldRules } from './fields.js';
+import { deriveHud } from './hud.js';
+import { buildPersonaCharacter } from './persona.js';
+import { getHeader, getRollSet, getTurns, isReply, isUserMessage, KEY_READ } from './records.js';
+import { fingerprint } from './util.js';
+
+/**
+ * @param {object} p
+ * @param {Array} p.chat                 SillyTavern chat array (read only here)
+ * @param {object} p.meta                chat_metadata
+ * @param {import('./registry.js').Registry} p.registry
+ * @param {{key,name,description}|null} p.persona
+ * @param {object|null} p.pendingRollSet a roll set for the reply being generated right now
+ * @returns {{ state, log, changeIndex: Map<string, object>, turnInfo: object[] }}
+ */
+export function rebuild({ chat, meta, registry, persona = null, pendingRollSet = null }) {
+    const header = getHeader(meta);
+    const rules = mergeFieldRules(DEFAULT_FIELD_RULES, header.settings.fieldRules);
+    const state = registry.initialState();
+    const log = [];
+    const changeIndex = new Map();
+    const turnInfo = [];
+
+    const enabled = (mod) => mod.core || (header.settings.modules[mod.id] ?? mod.perChat?.default ?? true);
+
+    // Your character first: built fresh from the persona, never from saved records.
+    if (persona) {
+        const { character, notes } = buildPersonaCharacter(persona);
+        state.roster.characters[character.id] = character;
+        for (const n of notes) log.push({ kind: 'persona', level: n.level, at: -1, text: n.text });
+    }
+
+    // Pass 1: find tagged replies (for basis checks) and collect every change in chat order.
+    const tags = new Map();
+    chat.forEach((msg, i) => {
+        const t = msg?.extra?.[KEY_READ]?.tag;
+        if (t && isReply(msg)) tags.set(t, i);
+    });
+
+    const queue = [];
+    for (const c of header.setup.changes) queue.push({ change: c, at: -1, turn: null, dropped: null, stale: false });
+
+    const seenTurns = new Map();
+    chat.forEach((msg, i) => {
+        if (isUserMessage(msg)) {
+            for (const turn of getTurns(msg)) {
+                seenTurns.set(turn.id, i);
+                let readGone = false;
+                let stale = false;
+                const reasons = [];
+                if (turn.kind === 'turn' && turn.read) {
+                    if (turn.read.replyTag) {
+                        const r = tags.get(turn.read.replyTag);
+                        if (r === undefined) {
+                            readGone = true;
+                            reasons.push('the reply it read was deleted');
+                        } else if (fingerprint(chat[r].mes) !== turn.read.replyPrint) {
+                            stale = true;
+                            reasons.push(`reply #${r} was edited or swiped since it was read`);
+                        }
+                    }
+                    if (turn.read.minePrint && fingerprint(msg.mes) !== turn.read.minePrint) {
+                        stale = true;
+                        reasons.push(`your message #${i} was edited`);
+                    }
+                }
+                turnInfo.push({ id: turn.id, at: i, kind: turn.kind, stale, readGone, reasons, requests: turn.requests?.length ?? 0 });
+                if (stale) log.push({ kind: 'turn', level: 'warn', at: i, turn: turn.id, text: `Turn at message #${i} needs a re-check: ${reasons.join('; ')}.` });
+                if (readGone) log.push({ kind: 'turn', level: 'info', at: i, turn: turn.id, text: `Turn at message #${i}: ${reasons.join('; ')}, so what it learned from that reply was undone.` });
+                for (const c of turn.changes ?? []) {
+                    const dropped = readGone && c.origin === 'reading' ? 'the reply it came from was deleted' : null;
+                    queue.push({ change: c, at: i, turn: turn.id, dropped, stale });
+                }
+            }
+        } else if (isReply(msg)) {
+            const rs = getRollSet(msg);
+            if (rs) {
+                const dropped = seenTurns.has(rs.forTurn) ? null : 'the message that asked for these rolls was deleted';
+                for (const c of rs.changes) queue.push({ change: { ...c, origin: 'roll' }, at: i, turn: rs.forTurn, dropped, stale: false });
+            }
+        }
+    });
+
+    if (pendingRollSet) {
+        for (const c of pendingRollSet.changes) {
+            queue.push({ change: { ...c, origin: 'roll' }, at: chat.length, turn: pendingRollSet.forTurn, dropped: null, stale: false, pending: true });
+        }
+    }
+
+    // Undo: a revert that is itself in effect removes its target.
+    const reverted = new Map();
+    for (const q of queue) {
+        if (q.dropped) continue;
+        const c = q.change;
+        if (c.module === 'core' && c.type === 'revert' && typeof c.data?.target === 'string') reverted.set(c.data.target, c.id);
+    }
+
+    // Pass 2: apply.
+    for (const q of queue) {
+        const c = q.change;
+        const base = { kind: 'change', at: q.at, turn: q.turn, changeId: c.id, module: c.module, type: c.type, origin: c.origin, stale: q.stale, pending: Boolean(q.pending) };
+        changeIndex.set(c.id, { at: q.at, origin: c.origin, module: c.module, type: c.type });
+
+        if (c.module === 'core' && c.type === 'revert') {
+            const target = changeIndex.get(c.data?.target);
+            log.push({ ...base, status: q.dropped ? 'dropped' : 'applied', level: 'info', text: `Undo of change ${c.data?.target}${target ? '' : ' (not found)'}.`, reason: q.dropped ?? undefined });
+            continue;
+        }
+        if (q.dropped) {
+            log.push({ ...base, status: 'dropped', level: 'info', text: describeSafe(registry, c, state, rules, q), reason: q.dropped });
+            continue;
+        }
+        if (reverted.has(c.id)) {
+            log.push({ ...base, status: 'undone', level: 'info', text: describeSafe(registry, c, state, rules, q), reason: `undone by ${reverted.get(c.id)}` });
+            continue;
+        }
+        const mod = registry.get(c.module);
+        if (!mod) {
+            log.push({ ...base, status: 'parked', level: 'info', text: `Kept but not used: module "${c.module}" isn't installed.` });
+            continue;
+        }
+        if (!enabled(mod)) {
+            log.push({ ...base, status: 'parked', level: 'info', text: `Kept but not used: ${mod.name ?? mod.id} is switched off for this chat.` });
+            continue;
+        }
+        const ct = mod.changes?.[c.type];
+        if (!ct) {
+            log.push({ ...base, status: 'rejected', level: 'warn', text: `Unknown change type "${c.type}" for ${mod.name ?? mod.id}.` });
+            continue;
+        }
+        const ctx = { state, rules, turn: q.turn, at: q.at, registry };
+        let v;
+        try {
+            v = ct.validate(c.data, ctx);
+        } catch (e) {
+            v = { ok: false, reason: `Check failed: ${e.message}` };
+        }
+        if (!v?.ok) {
+            log.push({ ...base, status: 'rejected', level: 'warn', highlight: Boolean(ct.highlight), text: describeSafe(registry, c, state, rules, q), reason: v?.reason ?? 'Rejected.' });
+            continue;
+        }
+        const data = v.data ?? c.data;
+        const text = describeSafe(registry, { ...c, data }, state, rules, q);
+        try {
+            const slice = registry.getSlice(state, mod);
+            const next = ct.apply(slice, data, ctx);
+            registry.setSlice(state, mod, next ?? slice);
+        } catch (e) {
+            log.push({ ...base, status: 'rejected', level: 'error', text, reason: `Couldn't apply: ${e.message}` });
+            continue;
+        }
+        log.push({ ...base, status: 'applied', level: ct.highlight ? 'event' : 'info', highlight: Boolean(ct.highlight), text, notes: v.notes ?? [] });
+    }
+
+    // HUD: read straight from the replies' text, so swipes, edits and deletes are always right.
+    const replies = [];
+    chat.forEach((msg, i) => {
+        if (isReply(msg)) replies.push({ index: i, text: msg.mes });
+    });
+    const hud = deriveHud(replies);
+    state.hud = hud.hud;
+    log.push(...hud.log);
+
+    return { state, log, changeIndex, turnInfo, rules };
+}
+
+function describeSafe(registry, c, state, rules, q) {
+    const mod = registry.get(c.module);
+    const ct = mod?.changes?.[c.type];
+    try {
+        if (ct?.describe) return ct.describe(c.data, { state, rules, turn: q.turn, at: q.at, registry });
+    } catch { /* fall through */ }
+    return `${c.module}/${c.type}`;
+}

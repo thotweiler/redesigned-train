@@ -1,0 +1,70 @@
+// Story Engine: SillyTavern entry point.
+// Loads the engine, wires ST events, registers the generation interceptor, builds the panel.
+
+import { Engine } from './src/core/engine.js';
+import { createRegistry } from './src/registry-setup.js';
+import { createHost, getSettings } from './src/st/host.js';
+import { createPanel } from './src/st/panel.js';
+
+const LOG = '[Story Engine]';
+let personaModule = null;
+let stVersion = 'unknown';
+
+const host = createHost({
+    // user_avatar is exported by personas.js but not on getContext() (notes §11).
+    getPersonaKey: () => personaModule?.user_avatar ?? null,
+    stVersion: () => stVersion,
+});
+const registry = createRegistry();
+const engine = new Engine(host, registry);
+
+// Handle for debugging in the browser console and for the end-to-end test.
+globalThis.StoryEngine = { engine, registry };
+
+// generate_interceptor (manifest) -> awaited by ST before the prompt is built (notes §1).
+globalThis.storyEngineInterceptor = async function (_coreChat, _contextSize, _abort, type) {
+    await engine.onGenerate(type);
+};
+
+let refreshTimer = null;
+function scheduleInject() {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => {
+        engine.inject().catch(e => console.error(LOG, 'refresh failed', e));
+    }, 150);
+}
+
+async function init() {
+    const { eventSource, eventTypes } = SillyTavern.getContext();
+    try {
+        personaModule = await import('../../../personas.js');
+    } catch (e) {
+        console.warn(LOG, 'could not read the active persona id; using the persona name instead', e);
+    }
+    try {
+        const r = await fetch('/version');
+        if (r.ok) {
+            const v = await r.json();
+            stVersion = `${v.pkgVersion}${v.gitBranch ? ` '${v.gitBranch}'` : ''}${v.gitRevision ? ` (${v.gitRevision})` : ''}`;
+        }
+    } catch { /* version is only for the copy block */ }
+
+    getSettings();
+    createPanel(engine, registry);
+
+    eventSource.on(eventTypes.CHAT_CHANGED, () => { engine.onChatChanged(); scheduleInject(); });
+    // A new swipe is starting: strip our roll set before ST copies it into the new swipe (notes §3).
+    eventSource.on(eventTypes.MESSAGE_SWIPED, (mesId) => { engine.onSwipeStarted(Number(mesId)); engine.refresh(); });
+    eventSource.on(eventTypes.MESSAGE_RECEIVED, (mesId, type) => engine.onReplyReceived(Number(mesId), type));
+    eventSource.on(eventTypes.GENERATION_ENDED, () => engine.onGenerationEnded());
+    eventSource.on(eventTypes.GENERATION_STOPPED, () => engine.onGenerationEnded());
+    // Everything else is just "something changed": rebuild from the chat (notes §5).
+    for (const ev of ['MESSAGE_DELETED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPE_DELETED', 'MESSAGE_SENT', 'PERSONA_CHANGED', 'PERSONA_UPDATED']) {
+        if (eventTypes[ev]) eventSource.on(eventTypes[ev], scheduleInject);
+    }
+    scheduleInject();
+    console.log(LOG, 'loaded');
+}
+
+const { eventSource, eventTypes } = SillyTavern.getContext();
+eventSource.on(eventTypes.APP_READY, init);

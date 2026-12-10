@@ -1,0 +1,14 @@
+{
+    "display_name": "Story Engine",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "thotweiler",
+    "version": "0.1.0",
+    "homePage": "https://github.com/thotweiler/redesigned-train",
+    "auto_update": false,
+    "minimum_client_version": "1.19.0",
+    "generate_interceptor": "storyEngineInterceptor"
+}

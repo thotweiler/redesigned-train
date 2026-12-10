@@ -1,0 +1,20 @@
+/* Story Engine panel */
+.story-engine-settings .se-section { margin: 8px 0; }
+.story-engine-settings .se-section-title { font-weight: bold; margin-bottom: 4px; opacity: 0.85; }
+.story-engine-settings .se-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+.story-engine-settings .se-row .text_pole { flex: 1; min-width: 8em; }
+.story-engine-settings .se-status { font-size: 0.9em; opacity: 0.85; margin-bottom: 6px; }
+.story-engine-settings .se-dim { opacity: 0.7; font-size: 0.9em; }
+.story-engine-settings .se-char { margin: 2px 0; }
+.story-engine-settings .se-inject { white-space: pre-wrap; font-size: 0.85em; max-height: 14em; overflow: auto; margin: 0; }
+.story-engine-settings .se-log { max-height: 22em; overflow: auto; font-size: 0.85em; }
+.story-engine-settings .se-log-entry { padding: 2px 0; border-bottom: 1px solid rgba(128, 128, 128, 0.2); }
+.story-engine-settings .se-where { display: inline-block; min-width: 3.5em; opacity: 0.7; }
+.story-engine-settings .se-badge { font-size: 0.8em; padding: 0 4px; border-radius: 3px; background: rgba(128, 128, 128, 0.25); }
+.story-engine-settings .se-rejected .se-badge, .story-engine-settings .se-error .se-badge { background: rgba(200, 60, 60, 0.45); }
+.story-engine-settings .se-warn .se-badge { background: rgba(200, 150, 40, 0.45); }
+.story-engine-settings .se-dropped, .story-engine-settings .se-undone, .story-engine-settings .se-parked { opacity: 0.6; }
+.story-engine-settings .se-highlight { background: rgba(230, 180, 40, 0.18); font-weight: bold; }
+.story-engine-settings .se-stale { border-left: 3px solid rgba(200, 150, 40, 0.8); padding-left: 4px; }
+.story-engine-settings .se-link { cursor: pointer; text-decoration: underline; opacity: 0.85; }
+.story-engine-settings .se-npc-text { width: 100%; font-family: monospace; }
