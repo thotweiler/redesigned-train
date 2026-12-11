@@ -3,6 +3,7 @@
 //   player messages    message.extra.story_engine        = { v, turns: [Turn] }
 //   narrator replies   message.extra.story_engine_read   = { tag, print }        (a turn read this reply)
 //                      message.extra.story_engine_rolls  = RollSet               (per swipe)
+//                      message.extra.story_engine_hud    = HudReading            (per swipe)
 //   chat header        chat_metadata.story_engine        = { v, setup: { changes }, settings }
 //
 // Turn    = { id, kind: 'turn'|'hand', read?: { replyTag, replyPrint, minePrint },
@@ -10,12 +11,18 @@
 // Change  = { id, module, type, data, origin: 'reading'|'request'|'hand'|'roll' }
 // Request = { id, module, type, data }
 // RollSet = { v, forTurn, changes: [Change] }
+// HudReading = { v, format, print, found, ok, onFirstLine, line, values, problems }
+//   The HUD as read when the reply arrived (or was edited). From then on the stored values are
+//   the truth: a later change to the HUD format never re-reads old replies.
 
 import { fingerprint, makeId } from './util.js';
+import { readHud } from './hud.js';
+import { HUD_FORMAT } from './hud-format.js';
 
 export const KEY_TURNS = 'story_engine';
 export const KEY_READ = 'story_engine_read';
 export const KEY_ROLLS = 'story_engine_rolls';
+export const KEY_HUD = 'story_engine_hud';
 export const KEY_HEADER = 'story_engine';
 export const RECORD_VERSION = 1;
 
@@ -188,4 +195,57 @@ export function targetTurnForReply(chat, replyIdx) {
         if (getRollSet(chat[i])?.forTurn === turn.id) return null;
     }
     return { userIdx, turn };
+}
+
+// ---- HUD readings --------------------------------------------------------------------------
+
+export function getHudReading(msg) {
+    const r = msg?.extra?.[KEY_HUD];
+    return r && typeof r === 'object' && typeof r.print === 'string' ? r : null;
+}
+
+export function setHudReading(msg, reading) {
+    if (!msg.extra || typeof msg.extra !== 'object') msg.extra = {};
+    msg.extra[KEY_HUD] = reading;
+}
+
+/**
+ * The HUD reading for a reply as it stands now.
+ * - The stored reading, if the text is unchanged, or if only text after the HUD line changed
+ *   (its exact HUD line is still the first line).
+ * - Otherwise the text is read now with the current format (a new reply, a new swipe that
+ *   inherited an old reading, or an edit to the HUD line). `stored: false` marks it for saving.
+ * @returns {object} HudReading plus { stored: boolean }
+ */
+export function hudReadingFor(msg, format = HUD_FORMAT) {
+    const text = String(msg?.mes ?? '');
+    const print = fingerprint(text);
+    const saved = getHudReading(msg);
+    if (saved) {
+        if (saved.print === print) return { ...saved, stored: true };
+        if (saved.found && saved.line) {
+            const first = text.split(/\r?\n/).find(l => l.trim() !== '')?.trim();
+            if (first === saved.line && saved.onFirstLine) return { ...saved, print, stored: false };
+        }
+    }
+    const r = readHud(text, format);
+    return { v: RECORD_VERSION, format: format.version, print, found: r.found, ok: r.ok, onFirstLine: r.onFirstLine, line: r.line, values: r.values, problems: r.problems, stored: false };
+}
+
+/**
+ * Store the current HUD reading on every reply that needs it.
+ * @param {number|null} skipIndex  a reply being written right now (left alone)
+ * @returns {boolean} whether anything changed (the chat needs saving)
+ */
+export function storeHudReadings(chat, { format = HUD_FORMAT, skipIndex = null } = {}) {
+    let dirty = false;
+    chat.forEach((msg, i) => {
+        if (i === skipIndex || !isReply(msg)) return;
+        const r = hudReadingFor(msg, format);
+        if (r.stored) return;
+        const { stored, ...reading } = r;
+        setHudReading(msg, reading);
+        dirty = true;
+    });
+    return dirty;
 }

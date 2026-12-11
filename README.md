@@ -6,7 +6,7 @@ message that caused it, so swipes, edits, deletes and branches keep it right aut
 Before the narrator writes, it adds a few short factual lines to the prompt, under a hard token
 cap.
 
-**Version 0.2.0** is the foundation plus an in-chat display. What you get:
+**Version 0.2.1** is the foundation plus an in-chat display. What you get:
 
 - **A HUD bar at the top of each reply**, drawn from the HUD line: date and time, location, a
   weather icon with the weather and temperature, and the season. The sun icon becomes a moon at
@@ -52,7 +52,8 @@ The first line of each in-scene reply, followed by a blank line:
 [Mon, Sept 2, 2024 - 8:05 AM | Dorm lobby | Fall, morning | Sunny | 68°F]
 ```
 
-Five parts separated by `|`: date and time (with ` - ` between them), location, season and
+This is HUD format v1. Story Engine reads each reply's HUD once, when it arrives or is edited,
+and keeps the values with that reply. Five parts separated by `|`: date and time (with ` - ` between them), location, season and
 time of day, weather, temperature in °F. Story Engine draws it as the HUD bar, so you don't need
 a regex script to style or hide it. If you keep one anyway, tick only "Alter Chat Display" or
 "Alter Outgoing Prompt" on it; a regex that edits the saved reply hides the HUD from Story Engine.

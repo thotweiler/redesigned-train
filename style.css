@@ -3,6 +3,9 @@
 .story-engine-settings .se-section-title { font-weight: bold; margin-bottom: 4px; opacity: 0.85; }
 .story-engine-settings .se-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
 .story-engine-settings .se-row .text_pole { flex: 1; min-width: 8em; }
+.story-engine-settings .se-switch { margin: 4px 0; align-items: flex-start; }
+.story-engine-settings .se-switch input { flex: none; margin-top: 0.25em; }
+.story-engine-settings .se-switch span { flex: 1; }
 .story-engine-settings .se-status { font-size: 0.9em; opacity: 0.85; margin-bottom: 6px; }
 .story-engine-settings .se-dim { opacity: 0.7; font-size: 0.9em; }
 .story-engine-settings .se-char { margin: 2px 0; }
@@ -37,15 +40,19 @@
 }
 .mes_text .custom-se-dlg { position: relative; cursor: help; text-decoration: underline dotted rgba(128, 128, 128, 0.7); text-underline-offset: 3px; }
 .mes_text .custom-se-dlg-icon { text-decoration: none; opacity: 0.7; font-size: 0.85em; margin-left: 2px; }
-.mes_text .custom-se-card {
-    display: none; position: absolute; z-index: 40; left: 0; top: 100%; margin-top: 4px;
-    min-width: 13em; max-width: 24em; width: max-content; padding: 6px 9px; border-radius: 8px;
+/* Each message keeps its card's content hidden; the visible card is one floating element on
+   <body> (#story_engine_card), so SillyTavern's message clipping (.mes_block overflow-y: clip)
+   can't cut it off. src/st/display.js places it fully on screen. */
+.mes_text .custom-se-card { display: none !important; }
+#story_engine_card.se-float-card {
+    position: fixed; z-index: 10000; pointer-events: none;
+    min-width: 13em; max-width: min(24em, calc(100vw - 16px)); width: max-content; padding: 6px 9px; border-radius: 8px;
     background: var(--SmartThemeBlurTintColor, #222); color: var(--SmartThemeBodyColor, #ddd);
+    backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
     border: 1px solid var(--SmartThemeBorderColor, #555); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-    font-style: normal; font-weight: normal; text-decoration: none; white-space: normal; text-align: left; font-size: 0.9em;
+    font-size: calc(var(--mainFontSize, 15px) * 0.9); line-height: 1.4; text-align: left; white-space: normal;
 }
-.mes_text .custom-se-card-line { display: block; }
-.mes_text .custom-se-card-key { opacity: 0.75; }
-.mes_text .custom-se-card-dim { opacity: 0.65; font-size: 0.9em; }
-.mes_text .custom-se-chip:hover > .custom-se-card, .mes_text .custom-se-chip:focus > .custom-se-card,
-.mes_text .custom-se-dlg:hover > .custom-se-card, .mes_text .custom-se-dlg:focus > .custom-se-card { display: block; }
+#story_engine_card.se-float-card[hidden] { display: none; }
+#story_engine_card .custom-se-card-line { display: block; }
+#story_engine_card .custom-se-card-key { opacity: 0.75; }
+#story_engine_card .custom-se-card-dim { opacity: 0.65; font-size: 0.9em; }

@@ -19,7 +19,7 @@ import { assemble, collectLines } from './inject.js';
 import { npcBlocksToChanges } from './persona.js';
 import {
     addHandChanges, addTurn, ensureHeader, getHeader, getRollSet, getTurns, isReply, isUserMessage,
-    lastReplyIndex, removeHandChange, RECORD_VERSION, setRollSet, stripRollSet, targetTurnForReply,
+    lastReplyIndex, removeHandChange, RECORD_VERSION, setRollSet, storeHudReadings, stripRollSet, targetTurnForReply,
 } from './records.js';
 import { rebuild } from './rebuild.js';
 import { BLOCK_FORMAT } from './blocks.js';
@@ -116,6 +116,11 @@ export class Engine {
                 this.prepareRolls(replyIdx, type);
             }
 
+            // Store the HUD as read on every reply that doesn't have it yet (the reply being
+            // rewritten by a swipe or continue is left until it arrives).
+            const busy = (type === 'swipe' || type === 'continue') ? chat.length - 1 : null;
+            dirty = storeHudReadings(chat, { skipIndex: busy }) || dirty;
+
             if (dirty) await this.host.saveChat();
             return await this.inject();
         } catch (e) {
@@ -187,9 +192,29 @@ export class Engine {
         return isNewSwipe ? stripRollSet(msg) : false;
     }
 
+    /**
+     * Store HUD readings in memory on replies that need one. SillyTavern saves the chat right
+     * after the events this is called from (reply received, message edited), so no save here.
+     */
+    keepHudReadings() {
+        try {
+            return storeHudReadings(this.host.getChat());
+        } catch (e) {
+            console.error('[Story Engine] could not store HUD readings', e);
+            return false;
+        }
+    }
+
+    /** A message was edited (SillyTavern saves the chat right after this event). */
+    onMessageEdited() {
+        this.keepHudReadings();
+        this.refresh();
+    }
+
     /** The narrator's reply has arrived: attach the pending roll set to it. */
     async onReplyReceived(mesId, type) {
         const chat = this.host.getChat();
+        this.keepHudReadings();
         if (!this.pending) {
             this.refresh();
             return false;
@@ -217,6 +242,7 @@ export class Engine {
             : (chat.length > p.chatLength);
         if (arrived && msg && isReply(msg) && !getRollSet(msg)) {
             setRollSet(msg, p.rollSet);
+            this.keepHudReadings();
             this.pending = null;
             await this.host.saveChat();
             this.refresh();
@@ -227,6 +253,7 @@ export class Engine {
 
     onChatChanged() {
         this.pending = null;
+        this.keepHudReadings();
         this.refresh();
     }
 
@@ -240,6 +267,21 @@ export class Engine {
         else await this.host.saveChat();
         await this.inject();
         return where;
+    }
+
+    /**
+     * One edit from the panel. If it is refused, it is not kept: a refused edit stays refused,
+     * even if this chat's rules change later. Returns { ok, reason, entry }.
+     */
+    async handEdit(change) {
+        const res = await this.handChanges([change]);
+        const id = res?.ids?.[0];
+        const entry = this.last?.log.find(e => e.kind === 'change' && e.changeId === id) ?? null;
+        if (entry?.status === 'rejected') {
+            await this.removeHandChange(id);
+            return { ok: false, reason: entry.reason, entry };
+        }
+        return { ok: Boolean(entry), reason: entry ? null : 'The change could not be checked.', entry };
     }
 
     async undo(changeId) {
@@ -269,6 +311,11 @@ export class Engine {
         h.settings.modules[id] = Boolean(on);
         await this.host.saveMeta();
         await this.inject();
+    }
+
+    /** This chat's Story Engine settings (modules on/off, field rules), read only. */
+    chatSettings() {
+        return getHeader(this.host.getMeta()).settings;
     }
 
     async setFieldRules(rules) {

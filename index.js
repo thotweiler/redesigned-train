@@ -61,6 +61,7 @@ async function init() {
     // A new swipe is starting: strip our roll set before ST copies it into the new swipe (notes §3).
     eventSource.on(eventTypes.MESSAGE_SWIPED, (mesId) => { engine.onSwipeStarted(Number(mesId)); engine.refresh(); });
     eventSource.on(eventTypes.MESSAGE_RECEIVED, (mesId, type) => engine.onReplyReceived(Number(mesId), type));
+    eventSource.on(eventTypes.MESSAGE_EDITED, () => engine.onMessageEdited());
     eventSource.on(eventTypes.GENERATION_ENDED, () => engine.onGenerationEnded());
     eventSource.on(eventTypes.GENERATION_STOPPED, () => engine.onGenerationEnded());
     // Everything else is just "something changed": rebuild from the chat (notes §5).

@@ -5,7 +5,7 @@
 import { DEFAULT_FIELD_RULES, mergeFieldRules } from './fields.js';
 import { deriveHud } from './hud.js';
 import { buildPersonaCharacter } from './persona.js';
-import { getHeader, getRollSet, getTurns, isReply, isUserMessage, KEY_READ } from './records.js';
+import { getHeader, getRollSet, getTurns, hudReadingFor, isReply, isUserMessage, KEY_READ } from './records.js';
 import { fingerprint } from './util.js';
 
 /**
@@ -17,7 +17,7 @@ import { fingerprint } from './util.js';
  * @param {object|null} p.pendingRollSet a roll set for the reply being generated right now
  * @returns {{ state, log, changeIndex: Map<string, object>, turnInfo: object[] }}
  */
-export function rebuild({ chat, meta, registry, persona = null, pendingRollSet = null }) {
+export function rebuild({ chat, meta, registry, persona = null, pendingRollSet = null, hudFormat = undefined }) {
     const header = getHeader(meta);
     const rules = mergeFieldRules(DEFAULT_FIELD_RULES, header.settings.fieldRules);
     const state = registry.initialState();
@@ -156,16 +156,23 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
         log.push({ ...base, status: 'applied', level: ct.highlight ? 'event' : 'info', highlight: Boolean(ct.highlight), text, notes: v.notes ?? [] });
     }
 
-    // HUD: read straight from the replies' text, so swipes, edits and deletes are always right.
+    // HUD: each reply's stored reading (the values as read when it arrived or was edited). A reply
+    // with no reading yet, or whose HUD line changed, is read now with the current format; the
+    // engine stores those readings at its next save. Swipes and deletes need nothing special:
+    // each swipe carries its own reading.
     const replies = [];
+    const hudReadings = new Map();
     chat.forEach((msg, i) => {
-        if (isReply(msg)) replies.push({ index: i, text: msg.mes });
+        if (!isReply(msg)) return;
+        const reading = hudReadingFor(msg, hudFormat);
+        hudReadings.set(i, reading);
+        replies.push({ index: i, reading });
     });
-    const hud = deriveHud(replies);
+    const hud = deriveHud(replies, hudFormat);
     state.hud = hud.hud;
     log.push(...hud.log);
 
-    return { state, log, changeIndex, turnInfo, rules };
+    return { state, log, changeIndex, turnInfo, rules, hudReadings };
 }
 
 function describeSafe(registry, c, state, rules, q) {

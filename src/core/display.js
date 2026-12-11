@@ -162,6 +162,24 @@ export function dialogueCardHtml(tag) {
         + '</span>';
 }
 
+/**
+ * Where to put a hover card so it is fully on screen. Below the anchor when it fits, else above,
+ * else as close as the screen allows. All values in viewport pixels.
+ * @param {{left:number, top:number, right:number, bottom:number}} anchor   the hovered line or chip
+ * @param {{width:number, height:number}} card
+ * @param {{width:number, height:number}} viewport
+ * @returns {{ left: number, top: number, side: 'below'|'above'|'clamped' }}
+ */
+export function placeCard(anchor, card, viewport, { gap = 6, margin = 8 } = {}) {
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
+    const left = clamp(anchor.left, margin, Math.max(margin, viewport.width - card.width - margin));
+    const below = anchor.bottom + gap;
+    if (below + card.height <= viewport.height - margin) return { left, top: below, side: 'below' };
+    const above = anchor.top - gap - card.height;
+    if (above >= margin) return { left, top: above, side: 'above' };
+    return { left, top: clamp(below, margin, Math.max(margin, viewport.height - card.height - margin)), side: 'clamped' };
+}
+
 const MARK = (kind, n) => `SEMARK${kind}${n}X`;
 const HUD_MARK_HTML = /(?:<p>\s*)?SEMARKH(\d+)X(?:\s*<\/p>)?/g;
 const DLG_AFTER_Q = /(<q>(?:(?!<\/q>)[\s\S])*<\/q>)\s*SEMARKD(\d+)X/g;
@@ -172,10 +190,16 @@ const DLG_LONE = /\s?SEMARKD(\d+)X/g;
  * beforeRegex gets the raw reply text, afterMarkdown gets the HTML. Markers carry data from the
  * first to the second (both run inside one messageFormatting call).
  *
+ * The HUD bar is drawn from the engine's stored reading for that message (the state is the
+ * truth). Only a message with no reading yet (a reply still streaming, or one just edited)
+ * is read here, with the same format definition.
+ *
  * @param {{ getSettings: () => { hudBar: boolean, castStrip: boolean, dialogueHover: boolean },
- *           getCharacters: () => object[] }} deps   characters other than the player's
+ *           getCharacters: () => object[],
+ *           getReading?: (messageId: number) => object|null|undefined }} deps
+ *   getCharacters: characters other than the player's; getReading: the stored HUD reading
  */
-export function createDisplayFormatter({ getSettings, getCharacters }) {
+export function createDisplayFormatter({ getSettings, getCharacters, getReading = () => null }) {
     const stash = new Map();
     let n = 0;
     const put = (v) => {
@@ -191,13 +215,21 @@ export function createDisplayFormatter({ getSettings, getCharacters }) {
         const s = getSettings();
         let out = mes;
         if (s.hudBar || s.castStrip) {
-            const r = readHud(out);
-            if (r.found && r.ok && r.onFirstLine) {
-                const lines = out.split(/\r?\n/);
-                const first = lines.findIndex(l => l.trim() !== '');
+            const lines = out.split(/\r?\n/);
+            const first = lines.findIndex(l => l.trim() !== '');
+            const mid = Number(ctx?.messageId);
+            const saved = Number.isInteger(mid) && mid >= 0 ? getReading(mid) : null;
+            let values = null;
+            if (saved && saved.found && saved.ok && saved.onFirstLine && first !== -1 && lines[first].trim() === saved.line) {
+                values = saved.values;
+            } else {
+                const r = readHud(out);
+                if (r.found && r.ok && r.onFirstLine) values = r.values;
+            }
+            if (values) {
                 let rest = lines.slice(first + 1);
                 while (rest.length && rest[0].trim() === '') rest = rest.slice(1);
-                const id = put({ hud: r.values, text: out });
+                const id = put({ hud: values, text: out });
                 // With the bar off, the HUD line stays as written and the strip goes under it.
                 out = s.hudBar
                     ? [MARK('H', id), '', ...rest].join('\n')

@@ -42,6 +42,11 @@ async function copyToClipboard(text) {
     }
 }
 
+/** A checkbox with its label beside it; a long label wraps next to the box, never under it. */
+function switchRow(box, label) {
+    return el('label', { class: 'checkbox_label se-switch' }, box, el('span', { text: label }));
+}
+
 function section(title, ...body) {
     return el('div', { class: 'se-section' }, el('div', { class: 'se-section-title', text: title }), ...body);
 }
@@ -92,15 +97,15 @@ export function createPanel(engine, registry, display = null) {
             globalThis.SillyTavern.getContext().saveSettingsDebounced();
             display?.rerender();
         });
-        return el('label', { class: 'se-row' }, box, ` ${label}`);
+        return switchRow(box, label);
     };
     const displaySection = section('In-chat display',
         display && display.available === false
             ? el('div', { class: 'se-dim', text: 'Not available in this SillyTavern version.' })
             : null,
         displaySwitch('hudBar', 'HUD bar at the top of each reply'),
-        displaySwitch('castStrip', 'Cast strip: who\'s in the scene (named in the reply, for now)'),
-        displaySwitch('dialogueHover', 'Dialogue hover: hide [[...]] tags and show who\'s speaking, thinking and feeling'));
+        displaySwitch('castStrip', 'Cast strip: who\'s named in the reply'),
+        displaySwitch('dialogueHover', 'Dialogue hover cards (hides the [[...]] tags)'));
 
     // --- Edit a trait ---------------------------------------------------------------------
     const fieldInput = el('input', { class: 'text_pole', placeholder: 'trait (e.g. height, outfit)' });
@@ -117,15 +122,12 @@ export function createPanel(engine, registry, display = null) {
         const m = parseMeasurement(raw);
         const data = { char, field, value: m ? m.value : raw };
         if (m) Object.assign(data, { unit: m.unit, metric: m.metric, metricUnit: m.metricUnit });
-        if (modeSelect.value === 'event') {
-            data.cause = causeInput.value.trim();
-            await engine.handChanges([{ module: 'roster', type: 'field.changeEvent', data }]);
-        } else {
-            await engine.handChanges([{ module: 'roster', type: 'field.set', data }]);
-        }
-        const last = engine.last.log.filter(e => e.kind === 'change').at(-1);
-        if (last?.status === 'rejected') toast('warning', last.reason);
-        else toast('success', 'Saved. It is pinned to your latest message.');
+        if (modeSelect.value === 'event') data.cause = causeInput.value.trim();
+        // Reports on THIS change (the log is in chat order, so its newest entry may be another one).
+        // A refused change is not kept.
+        const res = await engine.handEdit({ module: 'roster', type: modeSelect.value === 'event' ? 'field.changeEvent' : 'field.set', data });
+        if (res.ok) toast('success', 'Saved. It is pinned to your latest message.');
+        else toast('warning', `Not changed. ${res.reason ?? ''}`.trim());
     } }, 'Apply');
 
     // --- Hand-written NPCs ----------------------------------------------------------------
@@ -141,6 +143,7 @@ export function createPanel(engine, registry, display = null) {
     const testToggle = el('input', { type: 'checkbox', id: 'story_engine_test_toggle' });
     testToggle.addEventListener('change', () => engine.setModuleEnabled('test', testToggle.checked));
     const eventFields = el('input', { class: 'text_pole', placeholder: 'e.g. height, body plan' });
+    const eventFieldsNow = el('div', { class: 'se-dim' });
     const eventFieldsBtn = el('div', { class: 'menu_button', onclick: async () => {
         const names = eventFields.value.split(',').map(x => x.trim()).filter(Boolean);
         const fields = {};
@@ -175,8 +178,9 @@ export function createPanel(engine, registry, display = null) {
         section('Change log (newest first)', logBox),
         el('details', { class: 'se-testing' },
             el('summary', { text: 'Testing' }),
-            el('label', { class: 'se-row' }, testToggle, ' Test tools for this chat: type "#roll Name" in a message; a height line goes in the prompt'),
+            switchRow(testToggle, 'Test tools for this chat: type "#roll Name" in a message; a height line goes in the prompt'),
             el('div', { class: 'se-row' }, el('span', { text: 'Traits that can change through change events in this chat: ' }), eventFields, eventFieldsBtn),
+            eventFieldsNow,
             el('div', { class: 'se-row' }, testName, testAdd)),
     );
 
@@ -232,8 +236,12 @@ export function createPanel(engine, registry, display = null) {
             return row;
         }));
 
-        // testing toggle reflects this chat's setting
+        // testing toggle and change-event traits reflect this chat's settings
         testToggle.checked = engine.enabledIds().has('test');
+        const ruleFields = Object.entries(engine.chatSettings().fieldRules?.fields ?? {}).filter(([, r]) => r?.event).map(([k]) => k.replace(/_/g, ' '));
+        eventFieldsNow.textContent = ruleFields.length
+            ? `Saved for this chat: ${ruleFields.join(', ')}.`
+            : 'Saved for this chat: nothing extra (default rules).';
     }
 
     engine.onUpdate(render);
