@@ -56,3 +56,17 @@
 #story_engine_card .custom-se-card-line { display: block; }
 #story_engine_card .custom-se-card-key { opacity: 0.75; }
 #story_engine_card .custom-se-card-dim { opacity: 0.65; font-size: 0.9em; }
+
+/* Phase 2: casts, asking for characters, character actions */
+.story-engine-settings .se-narrow { width: 7em; flex: 0 0 auto; }
+.story-engine-settings .se-ask-row { align-items: center; }
+.story-engine-settings .se-ask-label { min-width: 8em; opacity: 0.85; }
+.story-engine-settings .se-file { max-width: 100%; }
+.story-engine-settings .se-cast-status { margin-bottom: 4px; }
+.story-engine-settings .se-cast-problems .se-problem { font-size: 0.9em; margin: 2px 0; }
+.story-engine-settings .se-problem.se-error,
+.story-engine-settings .se-warn { color: var(--warning, #e0a030); }
+.story-engine-settings .se-preview-item { border-left: 2px solid var(--SmartThemeBorderColor, #666); padding-left: 6px; margin: 4px 0; }
+.story-engine-settings .se-queue-item { margin: 2px 0; }
+.story-engine-settings .se-char-actions { margin-top: 2px; }
+.story-engine-settings .se-body { font-size: 0.9em; }

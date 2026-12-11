@@ -2,11 +2,12 @@
 // rolls dice; never calls an LLM. Deterministic for the same chat, header and persona.
 // See docs/phase-1-design.md sections 4-5.
 
-import { DEFAULT_FIELD_RULES, mergeFieldRules } from './fields.js';
+import { rulesBasis } from './cast/basis.js';
 import { deriveHud } from './hud.js';
 import { buildPersonaCharacter } from './persona.js';
 import { getHeader, getRollSet, getTurns, hudReadingFor, isReply, isUserMessage, KEY_READ } from './records.js';
 import { fingerprint } from './util.js';
+import { makeRules } from './rules.js';
 
 /**
  * @param {object} p
@@ -15,12 +16,15 @@ import { fingerprint } from './util.js';
  * @param {import('./registry.js').Registry} p.registry
  * @param {{key,name,description}|null} p.persona
  * @param {object|null} p.pendingRollSet a roll set for the reply being generated right now
+ * @param {object|null} p.cast           the chat's cast (loadCast().cast), or null
  * @returns {{ state, log, changeIndex: Map<string, object>, turnInfo: object[] }}
  */
-export function rebuild({ chat, meta, registry, persona = null, pendingRollSet = null, hudFormat = undefined }) {
+export function rebuild({ chat, meta, registry, persona = null, pendingRollSet = null, hudFormat = undefined, cast = null }) {
     const header = getHeader(meta);
-    const rules = mergeFieldRules(DEFAULT_FIELD_RULES, header.settings.fieldRules);
     const state = registry.initialState();
+    // Trait rules: defaults -> cast (as each character got it) -> character -> chat; the chat wins.
+    const castRules = cast ? rulesBasis(cast) : null;
+    const { base: rules, rulesFor } = makeRules({ state, snapshots: header.snapshots, castRules, chatRules: header.settings.fieldRules });
     const log = [];
     const changeIndex = new Map();
     const turnInfo = [];
@@ -44,9 +48,17 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
     const queue = [];
     for (const c of header.setup.changes) queue.push({ change: c, at: -1, turn: null, dropped: null, stale: false });
 
+    // Your hand changes are kept on your latest message but were made after the replies that follow
+    // it, so they apply after those replies' rolls (your latest word wins over the dice).
+    let deferred = [];
+    const flush = () => {
+        for (const d of deferred) queue.push(d);
+        deferred = [];
+    };
     const seenTurns = new Map();
     chat.forEach((msg, i) => {
         if (isUserMessage(msg)) {
+            flush();
             for (const turn of getTurns(msg)) {
                 seenTurns.set(turn.id, i);
                 let readGone = false;
@@ -73,7 +85,7 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
                 if (readGone) log.push({ kind: 'turn', level: 'info', at: i, turn: turn.id, text: `Turn at message #${i}: ${reasons.join('; ')}, so what it learned from that reply was undone.` });
                 for (const c of turn.changes ?? []) {
                     const dropped = readGone && c.origin === 'reading' ? 'the reply it came from was deleted' : null;
-                    queue.push({ change: c, at: i, turn: turn.id, dropped, stale });
+                    (turn.kind === 'hand' ? deferred : queue).push({ change: c, at: i, turn: turn.id, dropped, stale });
                 }
             }
         } else if (isReply(msg)) {
@@ -90,6 +102,7 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
             queue.push({ change: { ...c, origin: 'roll' }, at: chat.length, turn: pendingRollSet.forTurn, dropped: null, stale: false, pending: true });
         }
     }
+    flush();
 
     // Undo: a revert that is itself in effect removes its target.
     const reverted = new Map();
@@ -132,7 +145,7 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
             log.push({ ...base, status: 'rejected', level: 'warn', text: `Unknown change type "${c.type}" for ${mod.name ?? mod.id}.` });
             continue;
         }
-        const ctx = { state, rules, turn: q.turn, at: q.at, registry };
+        const ctx = { state, rules, rulesFor, turn: q.turn, at: q.at, registry, cast, snapshots: header.snapshots };
         let v;
         try {
             v = ct.validate(c.data, ctx);
@@ -172,7 +185,7 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
     state.hud = hud.hud;
     log.push(...hud.log);
 
-    return { state, log, changeIndex, turnInfo, rules, hudReadings };
+    return { state, log, changeIndex, turnInfo, rules, rulesFor, hudReadings };
 }
 
 function describeSafe(registry, c, state, rules, q) {

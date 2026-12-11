@@ -3,7 +3,7 @@
 
 import { defaultRng } from '../core/util.js';
 
-export const EXTENSION_VERSION = '0.2.2';
+export const EXTENSION_VERSION = '0.3.0';
 export const SETTINGS_KEY = 'story_engine';
 export const PROMPT_KEY = 'story_engine';
 
@@ -26,11 +26,67 @@ export function getSettings() {
     for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
         if (s[k] === undefined) s[k] = v;
     }
+    if (!s.casts || typeof s.casts !== 'object') s.casts = {};          // cast index (files are user files)
+    if (!s.cardCasts || typeof s.cardCasts !== 'object') s.cardCasts = {};  // card or group -> default cast id
     if (!s.display || typeof s.display !== 'object') s.display = {};
     for (const [k, v] of Object.entries(DEFAULT_DISPLAY)) {
         if (typeof s.display[k] !== 'boolean') s.display[k] = v;
     }
     return s;
+}
+
+/** Save extension settings (debounced by SillyTavern). */
+function saveSettings() {
+    ctx().saveSettingsDebounced?.();
+}
+
+/** UTF-8 text -> base64, in chunks (a real cast is about 2 MB). */
+function toBase64(text) {
+    const bytes = new TextEncoder().encode(text);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+}
+
+/**
+ * Cast files live in SillyTavern's user files (docs/sillytavern-notes.md §16): POST
+ * /api/files/upload { name, data: base64 } returns { path: 'user/files/<name>' }; the same path
+ * is served for reading and is what /api/files/delete takes.
+ */
+export const castIO = {
+    readIndex: () => getSettings().casts,
+    writeIndex: async (index) => {
+        getSettings().casts = index;
+        saveSettings();
+    },
+    readFile: async (name) => {
+        const r = await fetch(`/user/files/${encodeURIComponent(name)}`, { cache: 'no-store' });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return await r.text();
+    },
+    writeFile: async (name, text) => {
+        const r = await fetch('/api/files/upload', {
+            method: 'POST',
+            headers: ctx().getRequestHeaders(),
+            body: JSON.stringify({ name, data: toBase64(text) }),
+        });
+        if (!r.ok) throw new Error(`SillyTavern refused the file (HTTP ${r.status}): ${await r.text()}`);
+    },
+    deleteFile: async (name) => {
+        await fetch('/api/files/delete', {
+            method: 'POST',
+            headers: ctx().getRequestHeaders(),
+            body: JSON.stringify({ path: `user/files/${name}` }),
+        });
+    },
+};
+
+/** The current card (or group) as a settings key: characterId / groupId (st-context.js:123-124). */
+function cardKey() {
+    const c = ctx();
+    if (c.groupId) return `group:${c.groupId}`;
+    const ch = c.characters?.[c.characterId];
+    return ch?.avatar ? `card:${ch.avatar}` : null;
 }
 
 /**
@@ -60,5 +116,16 @@ export function createHost({ getPersonaKey, stVersion }) {
         getSettings,
         rng: defaultRng(),
         versions: () => ({ extension: EXTENSION_VERSION, sillyTavern: stVersion() }),
+        castIO,
+        getCardCast: () => {
+            const k = cardKey();
+            return k ? getSettings().cardCasts[k] ?? null : null;
+        },
+        setCardCast: async (id) => {
+            const k = cardKey();
+            if (!k) return;
+            getSettings().cardCasts[k] = id;
+            saveSettings();
+        },
     };
 }

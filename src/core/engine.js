@@ -12,19 +12,26 @@
 //   countTokens(text: string): Promise<number>|number,
 //   getSettings(): { tokenCap: number },
 //   rng: () => number,
-//   versions(): { extension, sillyTavern }
+//   versions(): { extension, sillyTavern },
+//   castIO?: CastStore io (src/core/cast/store.js)  where cast files live (Phase 2)
+//   getCardCast?(): string|null,          the current card's default cast id
+//   setCardCast?(castId): Promise<void>,  remember a cast as the current card's default
 // }
 
 import { assemble, collectLines } from './inject.js';
 import { npcBlocksToChanges } from './persona.js';
 import {
-    addHandChanges, addTurn, ensureHeader, getHeader, getRollSet, getTurns, isReply, isUserMessage,
-    lastReplyIndex, removeHandChange, RECORD_VERSION, setRollSet, storeHudReadings, stripRollSet, targetTurnForReply,
+    addHandChanges, addTurn, ensureHeader, getHeader, getQueue, getRollSet, getTurns, isReply, isUserMessage,
+    lastReplyIndex, lastUserIndex, removeHandChange, RECORD_VERSION, setRollSet, storeHudReadings, stripRollSet, targetTurnForReply,
 } from './records.js';
 import { rebuild } from './rebuild.js';
 import { BLOCK_FORMAT } from './blocks.js';
 import { fingerprint, makeId } from './util.js';
 import { stripTagsForPrompt } from './display.js';
+import { CastStore } from './cast/store.js';
+import { castSnapshot } from './cast/basis.js';
+import { basisForValues, rollCharacter } from './cast/roll.js';
+import { effectivePlan, plainPlan } from './cast/basis.js';
 
 const SKIP_TYPES = new Set(['quiet', 'impersonate']);
 const NEW_REPLY_TYPES = new Set(['normal', 'swipe', 'regenerate', undefined]);
@@ -37,6 +44,9 @@ export class Engine {
         this.last = null;
         this.lastInjection = { text: '', kept: [], dropped: [], tokens: 0 };
         this.listeners = new Set();
+        this.casts = host.castIO ? new CastStore(host.castIO) : null;
+        /** The current chat's cast: { id, hash, cast, name, edition, updated, fromCard, refused } | null */
+        this.chatCast = null;
     }
 
     onUpdate(fn) {
@@ -67,6 +77,7 @@ export class Engine {
             registry: this.registry,
             persona: this.host.getPersona(),
             pendingRollSet: withPending ? this.pending?.rollSet ?? null : null,
+            cast: this.chatCast?.cast ?? null,
         });
         this.emit();
         return this.last;
@@ -75,7 +86,13 @@ export class Engine {
     /** Rebuild, assemble the injection under the cap, and write it to the prompt slot. */
     async inject() {
         const result = this.refresh();
-        const lines = collectLines({ state: result.state, registry: this.registry, enabledIds: this.enabledIds(), log: result.log });
+        const lines = collectLines({
+            state: result.state,
+            registry: this.registry,
+            enabledIds: this.enabledIds(),
+            log: result.log,
+            ctx: { ...this.castCtx(), pendingRollSet: this.pending?.rollSet ?? null },
+        });
         const cap = Math.max(0, Number(this.host.getSettings().tokenCap) || 0);
         const out = await assemble(lines, cap, (s) => this.host.countTokens(s));
         for (const d of out.dropped) {
@@ -97,6 +114,7 @@ export class Engine {
             // messages are left out to save context. Saved messages are never touched.
             if (Array.isArray(promptChat)) stripTagsForPrompt(promptChat, { keepLastReplies: 2 });
             if (SKIP_TYPES.has(type)) return { skipped: true };
+            if (this.casts && this.chatCastFor !== this.host.getChatId()) await this.loadChatCast();
             const chat = this.host.getChat();
             let dirty = false;
 
@@ -108,6 +126,10 @@ export class Engine {
 
             if ((type === 'normal' || type === undefined) && chat.length && isUserMessage(chat[chat.length - 1])) {
                 dirty = this.readNewMessage(chat.length - 1) || dirty;
+            } else if ((type === 'normal' || type === undefined) && this.queued().length) {
+                // An empty send: the queued requests join your last message.
+                const u = lastUserIndex(chat);
+                if (u !== -1) dirty = this.readNewMessage(u, { queueOnly: true }) || dirty;
             }
 
             this.pending = null;
@@ -130,27 +152,42 @@ export class Engine {
         }
     }
 
-    /** Run every enabled module's offline reader on the player's new message; record a turn. */
-    readNewMessage(userIdx) {
+    /**
+     * Run every enabled module's offline reader on the player's new message, and hand each module
+     * its queued panel requests; record a turn. queueOnly: only the queue (an empty send).
+     */
+    readNewMessage(userIdx, { queueOnly = false } = {}) {
         const chat = this.host.getChat();
         const msg = chat[userIdx];
-        const already = getTurns(msg).some(t => t.kind === 'turn' && t.read?.minePrint === fingerprint(msg.mes));
-        if (already) return false;
+        const queue = this.queued();
+        if (!queueOnly) {
+            const already = getTurns(msg).some(t => t.kind === 'turn' && t.read?.minePrint === fingerprint(msg.mes));
+            if (already) return false;
+        }
         const base = this.refresh({ withPending: false });
         const enabled = this.enabledIds();
         const changes = [];
         const requests = [];
+        const used = new Set();
         for (const mod of this.registry.list()) {
             if (typeof mod.readMessage !== 'function' || !enabled.has(mod.id)) continue;
+            const queued = queue.filter(q => q.module === mod.id);
+            if (queueOnly && !queued.length) continue;
             try {
-                const out = mod.readMessage(msg.mes, { state: base.state, rng: this.host.rng, registry: this.registry }) ?? {};
+                const out = mod.readMessage(queueOnly ? '' : msg.mes, { state: base.state, rng: this.host.rng, registry: this.registry, ...this.castCtx(), queued }) ?? {};
                 for (const c of out.changes ?? []) changes.push({ module: c.module ?? mod.id, type: c.type, data: c.data, origin: c.origin ?? 'request' });
                 for (const r of out.requests ?? []) requests.push({ module: mod.id, type: r.type, data: r.data });
+                for (const q of queued) used.add(q.id);
             } catch (e) {
                 console.error(`[Story Engine] ${mod.id} failed to read the message`, e);
             }
         }
-        if (!changes.length && !requests.length) return false;
+        if (used.size) {
+            const h = ensureHeader(this.host.getMeta());
+            h.queue = { chatId: this.host.getChatId(), items: queue.filter(q => !used.has(q.id)) };
+            this.ensureSnapshot();
+        }
+        if (!changes.length && !requests.length) return used.size > 0;
         addTurn(chat, userIdx, { changes, requests }, this.host.rng);
         return true;
     }
@@ -166,13 +203,14 @@ export class Engine {
             const mod = this.registry.get(req.module);
             if (!mod || typeof mod.roll !== 'function' || !this.enabledIds().has(mod.id)) continue;
             try {
-                for (const c of mod.roll(req, { state: base.state, rules: base.rules, rng: this.host.rng, registry: this.registry }) ?? []) {
+                for (const c of mod.roll(req, { state: base.state, rules: base.rules, rulesFor: base.rulesFor, rng: this.host.rng, registry: this.registry, ...this.castCtx() }) ?? []) {
                     changes.push({ id: makeId(`${target.turn.id}.x`, this.host.rng, 5), module: c.module ?? 'roster', type: c.type, data: c.data, origin: 'roll' });
                 }
             } catch (e) {
                 console.error(`[Story Engine] ${req.module} failed to roll`, e);
             }
         }
+        if (changes.some(c => c.type === 'character.rebase')) this.ensureSnapshot();
         const lastIdx = chat.length - 1;
         this.pending = {
             rollSet: { v: RECORD_VERSION, forTurn: target.turn.id, changes },
@@ -253,8 +291,44 @@ export class Engine {
 
     onChatChanged() {
         this.pending = null;
+        this.chatCast = null;
         this.keepHudReadings();
         this.refresh();
+    }
+
+    /** Load the current chat's cast (or its card's default), then rebuild. Call after a chat change. */
+    async loadChatCast() {
+        this.chatCastFor = this.host.getChatId();
+        if (!this.casts) {
+            this.chatCast = null;
+            return null;
+        }
+        const header = getHeader(this.host.getMeta());
+        let ref = header.cast;
+        let fromCard = false;
+        if (!ref) {
+            const id = this.host.getCardCast?.() ?? null;
+            if (id && this.casts.get(id)) {
+                ref = { id, hash: null };
+                fromCard = true;
+            }
+        }
+        if (!ref) {
+            this.chatCast = null;
+            this.refresh();
+            return null;
+        }
+        const r = await this.casts.load(ref.id, ref.hash);
+        this.chatCast = r.ok
+            ? { id: ref.id, hash: r.hash, cast: r.cast, name: r.cast.name, edition: r.cast.edition, updated: Boolean(r.updated), fromCard, refused: null, problems: r.problems }
+            : { id: ref.id, hash: null, cast: null, name: ref.id, edition: '', updated: false, fromCard, refused: r.refused, problems: r.problems ?? [] };
+        // A new chat whose card has a default cast starts with it (and its NPCs).
+        if (fromCard && r.ok && lastUserIndex(this.host.getChat()) === -1) {
+            await this.chooseCast(ref.id, { quiet: true });
+            return this.chatCast;
+        }
+        this.refresh();
+        return this.chatCast;
     }
 
     // ---- Hand actions (panel) -------------------------------------------------------------
@@ -325,6 +399,197 @@ export class Engine {
         await this.inject();
     }
 
+    // ---- Casts (Phase 2) ---------------------------------------------------------------------
+
+    /** What modules get about the chat's cast. */
+    castCtx() {
+        const header = getHeader(this.host.getMeta());
+        return { cast: this.chatCast?.cast ?? null, castHash: this.chatCast?.hash ?? null, snapshots: header.snapshots };
+    }
+
+    /** Keep this cast version's rules and body plans in the chat (once per version). */
+    ensureSnapshot() {
+        const cc = this.chatCast;
+        if (!cc?.cast || !cc.hash) return false;
+        const h = ensureHeader(this.host.getMeta());
+        if (!h.snapshots[cc.hash]) h.snapshots[cc.hash] = castSnapshot(cc.cast, cc.hash);
+        if (!h.cast || h.cast.id !== cc.id || h.cast.hash !== cc.hash) h.cast = { id: cc.id, hash: cc.hash };
+        return true;
+    }
+
+    /** The panel's queued requests for this chat. */
+    queued() {
+        return getQueue(this.host.getMeta(), this.host.getChatId());
+    }
+
+    /** Install a cast file. Returns the import result (problems in plain English). */
+    async importCast(text) {
+        if (!this.casts) return { ok: false, refused: 'Casts can\'t be stored here.', problems: [] };
+        const r = await this.casts.import(text);
+        if (r.ok && this.chatCast?.id === r.id) await this.loadChatCast();
+        else this.emit();
+        return r;
+    }
+
+    async removeCast(id) {
+        const ok = await this.casts?.remove(id);
+        if (this.chatCast?.id === id) await this.loadChatCast();
+        else this.emit();
+        return ok;
+    }
+
+    /**
+     * Use a cast in this chat: its named NPCs join as copies (later cast edits don't change them),
+     * and it becomes the card's default for new chats.
+     */
+    async chooseCast(id, { quiet = false } = {}) {
+        const r = await this.casts?.load(id, null);
+        if (!r?.ok) return { ok: false, refused: r?.refused ?? 'No cast store.' };
+        this.chatCast = { id, hash: r.hash, cast: r.cast, name: r.cast.name, edition: r.cast.edition, updated: false, fromCard: false, refused: null, problems: r.problems };
+        this.chatCastFor = this.host.getChatId();
+        this.ensureSnapshot();
+        await this.host.setCardCast?.(id);
+        const state = this.refresh().state;
+        const names = Object.values(state.roster.characters).map(c => c.name);
+        const changes = [];
+        const notes = [];
+        for (const npc of r.cast.npcs) {
+            const out = npcBlocksToChanges(npc.text, this.host.rng, [...names, ...changes.map(c => c.data.name)]);
+            for (const n of out.notes) if (n.level !== 'info') notes.push({ level: n.level, text: `${npc.where}: ${n.text}` });
+            for (const c of out.changes) {
+                c.data.id = `n_${r.cast.id}_${c.data.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+                if (state.roster.characters[c.data.id]) continue;
+                c.data.origin = { how: 'cast' };
+                c.data.castRef = { cast: r.cast.id, name: r.cast.name, kind: null, edition: r.cast.edition || null, hash: r.hash };
+                // Its own copy of the body settings its values bring (a dog's tail, a species' density).
+                c.data.basis = basisForValues(r.cast, null, c.data.fields ?? {});
+                changes.push(c);
+            }
+        }
+        if (changes.length) await this.handChanges(changes);
+        else {
+            await this.host.saveMeta();
+            await this.inject();
+        }
+        void quiet;
+        return { ok: true, added: changes.length, notes };
+    }
+
+    /**
+     * Queue a request for characters (or a promotion); the next send brings them in.
+     * @param {object} req  { kind, count, group, specifics, bounds, words } or { promote: charId, specifics, bounds }
+     */
+    async queueRequest(req) {
+        const checker = this.registry.get('dice')?.checkRequest;
+        if (!checker) return { ok: false, problems: ['The dice module isn\'t installed.'] };
+        const cast = this.chatCast?.cast;
+        if (!cast) return { ok: false, problems: [this.chatCast?.refused ?? 'Choose a cast for this chat first.'] };
+        const promoteChar = req.promote ? this.last?.state.roster.characters[req.promote] : null;
+        if (req.promote && !promoteChar) return { ok: false, problems: ['That character is no longer in this chat.'] };
+        const kindGuess = req.kind ?? promoteChar?.castRef?.kind ?? null;
+        const chk = checker(cast, { ...req, kind: kindGuess, count: req.promote ? 1 : req.count });
+        if (!chk.ok) return { ok: false, problems: chk.problems };
+        const item = req.promote
+            ? { id: makeId('q', this.host.rng), module: 'dice', what: 'promote', char: req.promote, name: promoteChar.name, kind: chk.request.kind, specifics: chk.request.specifics, bounds: chk.request.bounds }
+            : { id: makeId('q', this.host.rng), module: 'dice', what: 'new', ...chk.request };
+        const h = ensureHeader(this.host.getMeta());
+        const chatId = this.host.getChatId();
+        const items = h.queue.chatId === chatId ? h.queue.items : [];
+        h.queue = { chatId, items: [...items, item] };
+        await this.host.saveMeta();
+        this.emit();
+        return { ok: true, item };
+    }
+
+    async removeQueued(itemId) {
+        const h = ensureHeader(this.host.getMeta());
+        h.queue = { chatId: this.host.getChatId(), items: this.queued().filter(q => q.id !== itemId) };
+        await this.host.saveMeta();
+        this.emit();
+    }
+
+    /**
+     * Re-roll a character now from the current cast, keeping what you and the story set. Recorded
+     * as one hand change on your latest message (undo removes it).
+     */
+    async reroll(charId) {
+        const rollFor = this.registry.get('dice')?.rollFor;
+        if (!rollFor) return { ok: false, reason: 'The dice module isn\'t installed.' };
+        const cast = this.chatCast?.cast;
+        const c = this.last?.state.roster.characters[charId];
+        if (!cast || !c) return { ok: false, reason: cast ? 'That character is no longer in this chat.' : 'Choose a cast for this chat first.' };
+        const kind = c.castRef?.kind && cast.kinds[c.castRef.kind] ? c.castRef.kind : null;
+        if (!kind) return { ok: false, reason: `${c.name} wasn't rolled from a kind in ${cast.name}, so there is nothing to re-roll.` };
+        this.ensureSnapshot();
+        const res = rollFor({ state: this.last.state, rng: this.host.rng, registry: this.registry, ...this.castCtx() }, c, kind, {});
+        const keep = new Set(res.changes.filter(x => x.type === 'field.set' || x.type === 'field.add').map(x => x.data.field));
+        const steps = [];
+        for (const [k, f] of Object.entries(c.fields)) {
+            if (keep.has(k)) continue;
+            if (f.src === 'roll' || f.parts?.some(p => p.src === 'roll')) steps.push({ type: 'field.clear', data: { char: charId, field: k } });
+        }
+        steps.push(...res.changes.filter(x => x.module === 'roster').map(x => ({ type: x.type, data: x.data })));
+        // One change, so one undo in the log brings the old roll back.
+        await this.handChanges([{ module: 'roster', type: 'character.reroll', data: { char: charId, steps } }]);
+        return { ok: true, count: steps.length };
+    }
+
+    /** Move a character to the chat's current cast version (rules and body settings); values stay. */
+    async updateToCurrentCast(charId) {
+        const cc = this.chatCast;
+        const c = this.last?.state.roster.characters[charId];
+        if (!cc?.cast || !c) return { ok: false, reason: cc?.cast ? 'That character is no longer in this chat.' : 'Choose a cast for this chat first.' };
+        this.ensureSnapshot();
+        const basis = basisForValues(cc.cast, c.castRef?.kind ?? null, c.fields);
+        const castRef = { cast: cc.cast.id, name: cc.cast.name, kind: c.castRef?.kind ?? null, edition: cc.cast.edition || null, hash: cc.hash };
+        await this.handChanges([{ module: 'roster', type: 'character.rebase', data: { char: charId, castRef, basis, update: true } }]);
+        return { ok: true };
+    }
+
+    /** One character's own rule for a trait (null: follow the cast again). The chat's rule still wins. */
+    async setCharacterRule(charId, field, rule) {
+        return this.handEdit({ module: 'roster', type: 'character.rules', data: { char: charId, field, rule } });
+    }
+
+    /**
+     * "Try a roll": roll a request a few times with throwaway dice and save nothing.
+     * @returns {{ ok: boolean, problems?: string[], results?: Array<{ name, basics, details, notes }> }}
+     */
+    tryRoll(req, n = 5) {
+        const cast = this.chatCast?.cast;
+        const dice = this.registry.get('dice');
+        if (!cast || !dice) return { ok: false, problems: [this.chatCast?.refused ?? 'Choose a cast for this chat first.'] };
+        const chk = dice.checkRequest(cast, { ...req, count: 1 });
+        if (!chk.ok) return { ok: false, problems: chk.problems };
+        const results = [];
+        const measure = (plan, fields) => this.registry.measure(plan, fields);
+        for (let i = 0; i < n; i++) {
+            const fixed = {};
+            for (const [k, v] of Object.entries(chk.request.specifics)) fixed[k] = { value: v, src: 'you' };
+            const r = rollCharacter(cast, chk.request.kind, { rng: Math.random, fixed, bounds: chk.request.bounds, derive: measure });
+            const fields = {};
+            for (const [k, v] of Object.entries(fixed)) fields[k] = { ...v };
+            for (const [k, v] of Object.entries(r.values)) fields[k] = { ...v, src: 'roll' };
+            for (const [k, v] of Object.entries(r.appended)) fields[k] = { value: [].concat(fields[k]?.value ?? [], v.value), src: 'you' };
+            const name = String(fields.name?.value ?? 'Unnamed');
+            delete fields.name;
+            const ch = { id: 'preview', name, castRef: { kind: chk.request.kind }, basis: r.basis, fields };
+            const bp = cast.bodyPlans[String(fields.body_plan?.value ?? '')];
+            const body = bp ? measure(effectivePlan(plainPlan(bp), r.basis), fields) : null;
+            const sheet = dice.arrivalSheet(cast, ch, body);
+            results.push({ name, basics: sheet.basics, details: sheet.details, body, notes: r.notes });
+        }
+        return { ok: true, results };
+    }
+
+    /** Body measurements and other worked-out values for one character (never stored). */
+    deriveFor(charId) {
+        const c = this.last?.state.roster.characters[charId];
+        if (!c) return {};
+        const { cast, snapshots } = this.castCtx();
+        return this.registry.derive(c, { cast, snapshots });
+    }
+
     // ---- Copy state + log ------------------------------------------------------------------
 
     copyText() {
@@ -334,11 +599,14 @@ export class Engine {
         const lines = [];
         lines.push('=== Story Engine: state + log ===');
         lines.push(`Extension ${v.extension} | SillyTavern ${v.sillyTavern} | block format ${BLOCK_FORMAT} | record format ${RECORD_VERSION}`);
+        const cc = this.chatCast;
+        lines.push(`Cast: ${cc ? `${cc.name} (${cc.id}${cc.edition ? `, edition ${cc.edition}` : ''}, ${cc.hash ?? 'not loaded'}${cc.refused ? `, REFUSED: ${cc.refused}` : ''})` : '(none)'} | cast format 1`);
         lines.push(`Chat: ${this.host.getChatId() ?? '(unknown)'} | messages: ${chat.length} | last reply: #${lastReplyIndex(chat)}`);
         lines.push(`Injection: ${this.lastInjection.tokens} tokens (cap ${this.host.getSettings().tokenCap}), ${this.lastInjection.kept.length} lines kept, ${this.lastInjection.dropped.length} left out`);
         lines.push('');
         lines.push('--- State ---');
-        lines.push(JSON.stringify({ state: r.state, turns: r.turnInfo, settings: getHeader(this.host.getMeta()).settings }, null, 2));
+        const hdr = getHeader(this.host.getMeta());
+        lines.push(JSON.stringify({ state: r.state, turns: r.turnInfo, settings: hdr.settings, cast: hdr.cast, queue: hdr.queue.items, snapshots: Object.keys(hdr.snapshots) }, null, 2));
         lines.push('');
         lines.push('--- Injected text ---');
         lines.push(this.lastInjection.text || '(nothing)');

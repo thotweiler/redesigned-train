@@ -20,8 +20,14 @@
 //   inject(state, ctx) -> [{ text, priority }],  // lines for the prompt
 //   readMessage(text, ctx) -> { changes: [], requests: [] },  // optional offline reader
 //   roll(request, ctx) -> [{ type, data }],      // optional: dice for a request (ctx.rng)
+//   derive(character, ctx) -> object|null,       // optional: values worked out from a character
+//                                                //   (never stored); read with registry.derive()
+//   measure(plan, fields) -> object|null,        // optional: body math for a body plan and values
+//                                                //   (the Scale module; used by the dice for bounds)
 //   turnFields: {...},                           // Phase 3: JSON-schema fragment
 // })
+
+import { reservedProblems } from './reserved.js';
 
 const ID_RE = /^[a-z][a-z0-9-]*$/;
 
@@ -67,6 +73,32 @@ export class Registry {
         return state;
     }
 
+    /**
+     * Everything the modules work out from one character, by module id ({ scale: {...} }).
+     * Computed on demand, never stored, so fixes and change events reach everyone.
+     */
+    derive(character, ctx = {}) {
+        const out = {};
+        for (const m of this.modules.values()) {
+            if (typeof m.derive !== 'function') continue;
+            try {
+                const r = m.derive(character, ctx);
+                if (r) out[m.id] = r;
+            } catch (e) {
+                out[m.id] = { error: String(e?.message ?? e) };
+            }
+        }
+        return out;
+    }
+
+    /** Body math from the first module that offers it (the Scale module), or null. */
+    measure(plan, fields) {
+        for (const m of this.modules.values()) {
+            if (typeof m.measure === 'function') return m.measure(plan, fields);
+        }
+        return null;
+    }
+
     getSlice(state, mod) {
         return mod.core ? state[mod.slice] : state.modules[mod.id];
     }
@@ -94,8 +126,10 @@ export function validateDefinition(def) {
             }
         }
     }
-    for (const fn of ['inject', 'readMessage', 'roll']) {
+    for (const fn of ['inject', 'readMessage', 'roll', 'derive', 'measure']) {
         if (def[fn] !== undefined && typeof def[fn] !== 'function') p.push(`${fn} must be a function.`);
     }
+    if (def.turnFields !== undefined && (typeof def.turnFields !== 'object' || def.turnFields === null)) p.push('turnFields must be an object.');
+    p.push(...reservedProblems(def));
     return p;
 }

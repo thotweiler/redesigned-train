@@ -8,7 +8,7 @@ export const CORE_PRIORITY = { hud: 1000 };
  * Collect lines from the core (HUD date/time) and every enabled module.
  * @returns {Array<{ text, priority, module, order }>}
  */
-export function collectLines({ state, registry, enabledIds, log = [] }) {
+export function collectLines({ state, registry, enabledIds, log = [], ctx = {} }) {
     const lines = [];
     let order = 0;
     const hudText = hudInjectionText(state.hud);
@@ -18,7 +18,7 @@ export function collectLines({ state, registry, enabledIds, log = [] }) {
         if (!mod.core && !enabledIds.has(mod.id)) continue;
         let out = [];
         try {
-            out = mod.inject(state, { registry }) ?? [];
+            out = mod.inject(state, { ...ctx, registry }) ?? [];
         } catch (e) {
             log.push({ kind: 'inject', level: 'error', at: null, text: `${mod.name ?? mod.id} failed to produce its prompt lines: ${e.message}` });
             continue;

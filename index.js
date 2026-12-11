@@ -57,7 +57,11 @@ async function init() {
     globalThis.StoryEngine.display = display;
     createPanel(engine, registry, display);
 
-    eventSource.on(eventTypes.CHAT_CHANGED, () => { engine.onChatChanged(); scheduleInject(); });
+    eventSource.on(eventTypes.CHAT_CHANGED, async () => {
+        engine.onChatChanged();
+        try { await engine.loadChatCast(); } catch (e) { console.error(LOG, 'could not load the chat\'s cast', e); }
+        scheduleInject();
+    });
     // A new swipe is starting: strip our roll set before ST copies it into the new swipe (notes §3).
     eventSource.on(eventTypes.MESSAGE_SWIPED, (mesId) => { engine.onSwipeStarted(Number(mesId)); engine.refresh(); });
     eventSource.on(eventTypes.MESSAGE_RECEIVED, (mesId, type) => engine.onReplyReceived(Number(mesId), type));
@@ -68,6 +72,7 @@ async function init() {
     for (const ev of ['MESSAGE_DELETED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPE_DELETED', 'MESSAGE_SENT', 'PERSONA_CHANGED', 'PERSONA_UPDATED']) {
         if (eventTypes[ev]) eventSource.on(eventTypes[ev], scheduleInject);
     }
+    try { await engine.loadChatCast(); } catch (e) { console.error(LOG, 'could not load the chat\'s cast', e); }
     scheduleInject();
     console.log(LOG, 'loaded');
 }

@@ -4,7 +4,12 @@
 //   narrator replies   message.extra.story_engine_read   = { tag, print }        (a turn read this reply)
 //                      message.extra.story_engine_rolls  = RollSet               (per swipe)
 //                      message.extra.story_engine_hud    = HudReading            (per swipe)
-//   chat header        chat_metadata.story_engine        = { v, setup: { changes }, settings }
+//   chat header        chat_metadata.story_engine        = { v, setup: { changes }, settings,
+//                                                            cast, snapshots, queue }
+//     cast      = { id, hash } | null          the cast this chat rolls from (Phase 2)
+//     snapshots = { [hash]: CastSnapshot }      rules + body plans of each cast version characters
+//                                               were rolled from (immutable; src/core/cast/basis.js)
+//     queue     = { chatId, items: [Item] }     requests from the panel, used by the next send
 //
 // Turn    = { id, kind: 'turn'|'hand', read?: { replyTag, replyPrint, minePrint },
 //             changes: [Change], requests: [Request] }
@@ -44,7 +49,16 @@ export function getHeader(meta) {
             modules: h?.settings?.modules && typeof h.settings.modules === 'object' ? h.settings.modules : {},
             fieldRules: h?.settings?.fieldRules ?? null,
         },
+        cast: h?.cast && typeof h.cast.id === 'string' ? { id: h.cast.id, hash: typeof h.cast.hash === 'string' ? h.cast.hash : null } : null,
+        snapshots: h?.snapshots && typeof h.snapshots === 'object' ? h.snapshots : {},
+        queue: h?.queue && Array.isArray(h.queue.items) ? { chatId: h.queue.chatId ?? null, items: h.queue.items } : { chatId: null, items: [] },
     };
+}
+
+/** The queue of panel requests for this chat (a branch's copied queue belongs to the old chat). */
+export function getQueue(meta, chatId) {
+    const q = getHeader(meta).queue;
+    return q.chatId === chatId ? q.items : [];
 }
 
 /** Get the header object for writing, creating it in chat_metadata if needed. */

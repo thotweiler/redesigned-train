@@ -61,11 +61,12 @@ export function createPanel(engine, registry, display = null) {
         content));
 
     const status = el('div', { class: 'se-status' });
-    const castBox = el('div', { class: 'se-cast' });
+    const castBox = el('div', { class: 'se-cast se-characters' });
     const hudBox = el('div', { class: 'se-hud' });
     const injectBox = el('pre', { class: 'se-inject' });
     const logBox = el('div', { class: 'se-log' });
     const charSelect = el('select', { class: 'text_pole se-char-select' });
+    const rulesRow = el('div', { class: 'se-row se-rules-row' });
 
     // --- Buttons --------------------------------------------------------------------------
     const copyBtn = el('div', { class: 'menu_button', id: 'story_engine_copy', onclick: async () => {
@@ -139,6 +140,151 @@ export function createPanel(engine, registry, display = null) {
         if (r.added) npcText.value = '';
     } }, 'Add NPCs');
 
+    // --- Cast file (Phase 2) ----------------------------------------------------------------
+    const castStatus = el('div', { class: 'se-cast-status' });
+    const castProblems = el('div', { class: 'se-cast-problems' });
+    const castSelect = el('select', { class: 'text_pole', id: 'story_engine_cast_select' });
+    const castFile = el('input', { type: 'file', accept: '.json,application/json', id: 'story_engine_cast_file', class: 'se-file' });
+    const showProblems = (title, problems) => {
+        const list = (problems ?? []).filter(p => p.level !== 'info');
+        castProblems.replaceChildren(...(list.length || title ? [
+            title ? el('div', { text: title }) : null,
+            ...list.slice(0, 60).map(p => el('div', { class: `se-problem se-${p.level}`, text: `${p.level === 'error' ? 'Error' : 'Warning'} (${p.where}): ${p.text}` })),
+            list.length > 60 ? el('div', { class: 'se-dim', text: `…and ${list.length - 60} more. Run the validator for the full list.` }) : null,
+        ] : []));
+    };
+    castFile.addEventListener('change', async () => {
+        const f = castFile.files?.[0];
+        if (!f) return;
+        const text = await f.text();
+        castFile.value = '';
+        const r = await engine.importCast(text);
+        if (!r.ok) {
+            showProblems(r.refused, r.problems);
+            return toast('error', `Not installed: ${r.refused}`);
+        }
+        const warns = r.problems.filter(p => p.level === 'warn').length;
+        showProblems(warns ? `${r.name} installed with ${warns} warning${warns === 1 ? '' : 's'}:` : '', r.problems);
+        toast('success', `${r.name} ${r.replaced ? 'updated' : 'installed'}.${engine.chatCast?.id === r.id ? '' : ' Choose it below to use it in this chat.'}`);
+        castSelect.value = r.id;
+    });
+    const useCastBtn = el('div', { class: 'menu_button', id: 'story_engine_cast_use', onclick: async () => {
+        if (!castSelect.value) return toast('warning', 'Import a cast file first.');
+        const r = await engine.chooseCast(castSelect.value);
+        if (!r.ok) return toast('error', r.refused);
+        const extra = r.notes?.length ? ` ${r.notes.map(n => n.text).join(' ')}` : '';
+        toast('success', `This chat now uses ${engine.chatCast.name}.${r.added ? ` ${r.added} cast NPC${r.added === 1 ? '' : 's'} joined.` : ''}${extra}`);
+    } }, 'Use in this chat');
+    let removeArmed = null;
+    const removeCastBtn = el('div', { class: 'menu_button', onclick: async () => {
+        const id = castSelect.value;
+        if (!id) return;
+        if (removeArmed !== id) {
+            removeArmed = id;
+            removeCastBtn.textContent = 'Click again to remove';
+            setTimeout(() => { removeArmed = null; removeCastBtn.textContent = 'Remove'; }, 4000);
+            return;
+        }
+        removeArmed = null;
+        removeCastBtn.textContent = 'Remove';
+        await engine.removeCast(id);
+        toast('info', 'Cast removed. Characters already rolled from it keep everything they had.');
+    } }, 'Remove');
+
+    // --- Ask for characters (Phase 2) -------------------------------------------------------
+    const askKind = el('select', { class: 'text_pole', id: 'story_engine_ask_kind' });
+    const askCount = el('input', { type: 'number', min: '1', step: '1', value: '1', class: 'text_pole se-narrow', id: 'story_engine_ask_count' });
+    const askGroup = el('select', { class: 'text_pole', id: 'story_engine_ask_group' });
+    const askName = el('input', { class: 'text_pole', placeholder: 'name (optional)', id: 'story_engine_ask_name' });
+    const askWords = el('input', { class: 'text_pole', placeholder: 'shortcut words (optional, e.g. ', id: 'story_engine_ask_words' });
+    const askTraits = el('div', { class: 'se-ask-traits' });
+    const askPreview = el('div', { class: 'se-preview' });
+    const queueBox = el('div', { class: 'se-queue' });
+    let askInputs = [];   // [{ key, input, kind: 'value'|'min'|'max' }]
+    let askMenuFor = null;
+    const buildAskForm = () => {
+        const cast = engine.chatCast?.cast;
+        const dice = registry.get('dice');
+        const key = cast ? `${engine.chatCast.hash}` : null;
+        if (askMenuFor === key) return;
+        askMenuFor = key;
+        askInputs = [];
+        if (!cast || !dice) {
+            askKind.replaceChildren();
+            askGroup.replaceChildren();
+            askTraits.replaceChildren(el('div', { class: 'se-dim', text: 'Choose a cast for this chat to ask for characters.' }));
+            return;
+        }
+        const menu = dice.requestMenu(cast);
+        askKind.replaceChildren(...menu.kinds.map(k => el('option', { value: k.id, text: k.name })));
+        askGroup.replaceChildren(el('option', { value: '', text: 'no group' }), ...menu.groups.map(g => el('option', { value: g.id, text: `${g.id} (${g.count[0]}-${g.count[1]})` })));
+        askWords.placeholder = menu.aliases.length ? `shortcut words (optional, e.g. ${menu.aliases.slice(0, 3).join(', ')})` : 'shortcut words (none in this cast)';
+        askCount.max = String(menu.maxPerRequest);
+        const rows = [];
+        for (const t of menu.traits) {
+            if (t.bounds && (t.type === 'measure' || t.type === 'number')) {
+                const lo = el('input', { class: 'text_pole se-narrow', placeholder: `min ${t.unit ?? ''}`.trim() });
+                const hi = el('input', { class: 'text_pole se-narrow', placeholder: `max ${t.unit ?? ''}`.trim() });
+                const exact = el('input', { class: 'text_pole se-narrow', placeholder: `exact${t.unit ? ` (${t.unit})` : ''}` });
+                askInputs.push({ key: t.key, input: exact, kind: 'value' }, { key: t.key, input: lo, kind: 'min' }, { key: t.key, input: hi, kind: 'max' });
+                rows.push(el('div', { class: 'se-row se-ask-row' }, el('span', { class: 'se-ask-label', text: t.label }), exact, lo, hi));
+                continue;
+            }
+            const listId = `story_engine_dl_${t.key}`;
+            const input = el('input', { class: 'text_pole', list: t.values?.length ? listId : null, placeholder: t.request === 'append' ? 'added to what the dice roll' : 'any' });
+            askInputs.push({ key: t.key, input, kind: 'value' });
+            rows.push(el('div', { class: 'se-row se-ask-row' }, el('span', { class: 'se-ask-label', text: t.label }), input,
+                t.values?.length ? el('datalist', { id: listId }, ...t.values.slice(0, 3000).map(v => el('option', { value: v }))) : null));
+        }
+        for (const sz of menu.sizes) {
+            const lo = el('input', { class: 'text_pole se-narrow', placeholder: 'min (cm or ft)' });
+            const hi = el('input', { class: 'text_pole se-narrow', placeholder: 'max (cm or ft)' });
+            askInputs.push({ key: sz.key, input: lo, kind: 'min' }, { key: sz.key, input: hi, kind: 'max' });
+            rows.push(el('div', { class: 'se-row se-ask-row' }, el('span', { class: 'se-ask-label', text: sz.key.replace(/_/g, ' ') }), lo, hi));
+        }
+        askTraits.replaceChildren(...rows);
+    };
+    const readAsk = () => {
+        const specifics = {};
+        const bounds = {};
+        for (const a of askInputs) {
+            const v = a.input.value.trim();
+            if (!v) continue;
+            if (a.kind === 'value') specifics[a.key] = v;
+            else {
+                bounds[a.key] = bounds[a.key] ?? [null, null];
+                bounds[a.key][a.kind === 'min' ? 0 : 1] = /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v;
+            }
+        }
+        if (askName.value.trim()) specifics.name = askName.value.trim();
+        const words = askWords.value.split(',').map(x => x.trim()).filter(Boolean);
+        return { kind: askKind.value, count: Number(askCount.value) || 1, group: askGroup.value || undefined, specifics, bounds, words };
+    };
+    const clearAsk = () => {
+        for (const a of askInputs) a.input.value = '';
+        askName.value = '';
+        askWords.value = '';
+        askCount.value = '1';
+        askGroup.value = '';
+    };
+    const askBtn = el('div', { class: 'menu_button', id: 'story_engine_ask', onclick: async () => {
+        const r = await engine.queueRequest(readAsk());
+        if (!r.ok) return toast('warning', `Not queued. ${r.problems.join(' ')}`);
+        clearAsk();
+        askPreview.replaceChildren();
+        toast('success', 'Queued. They arrive with your next message (or an empty send).');
+    } }, 'Ask');
+    const tryBtn = el('div', { class: 'menu_button', id: 'story_engine_try', onclick: () => {
+        const r = engine.tryRoll(readAsk(), 5);
+        if (!r.ok) return toast('warning', r.problems.join(' '));
+        askPreview.replaceChildren(
+            el('div', { class: 'se-dim', text: 'Five sample rolls (nothing is saved):' }),
+            ...r.results.map(x => el('div', { class: 'se-preview-item' },
+                el('div', { text: x.basics.replace(/^\[Story Engine\] New arrival \([^)]*\): /, '') }),
+                x.details ? el('div', { class: 'se-dim', text: x.details.replace(/^\[Story Engine\] /, '') }) : null,
+                x.notes.length ? el('div', { class: 'se-warn', text: x.notes.join(' ') }) : null)));
+    } }, 'Try a roll');
+
     // --- Testing --------------------------------------------------------------------------
     const testToggle = el('input', { type: 'checkbox', id: 'story_engine_test_toggle' });
     testToggle.addEventListener('change', () => engine.setModuleEnabled('test', testToggle.checked));
@@ -167,12 +313,26 @@ export function createPanel(engine, registry, display = null) {
             el('label', { class: 'se-row' }, 'Token cap for everything injected ', capInput),
             el('label', { class: 'se-row' }, 'Injection depth (0 = right after the last message) ', depthInput)),
         displaySection,
-        section('Cast', castBox),
+        section('Cast file',
+            castStatus,
+            el('div', { class: 'se-row' }, castSelect, useCastBtn, removeCastBtn),
+            el('label', { class: 'se-row' }, 'Import a cast file: ', castFile),
+            castProblems),
+        section('Ask for characters',
+            el('div', { class: 'se-row' }, askKind, el('span', { text: '×' }), askCount, askGroup),
+            el('div', { class: 'se-row' }, askName, askWords),
+            askTraits,
+            el('div', { class: 'se-row' }, askBtn, tryBtn),
+            askPreview,
+            queueBox),
+        section('Characters', castBox),
         section('HUD (read from the narrator\'s replies)', hudBox),
         section('Edit a trait',
             el('div', { class: 'se-row' }, charSelect, fieldInput),
             el('div', { class: 'se-row' }, valueInput, modeSelect),
-            el('div', { class: 'se-row' }, causeInput, applyEdit)),
+            el('div', { class: 'se-row' }, causeInput, applyEdit),
+            el('div', { class: 'se-dim', text: 'Rules for this character (fixed, changeable, change-event only). The chat\'s rules win.' }),
+            rulesRow),
         section('Hand-written NPCs', npcText, npcBtn),
         section('What the narrator gets', injectBox),
         section('Change log (newest first)', logBox),
@@ -197,13 +357,34 @@ export function createPanel(engine, registry, display = null) {
             `${hud ? `${hud.date} - ${hud.time}` : 'no HUD yet'} · ` +
             `injected ${inj.tokens}/${getSettings().tokenCap} tokens${inj.dropped.length ? `, ${inj.dropped.length} line(s) left out` : ''}`;
 
-        // cast
-        castBox.replaceChildren(...(chars.length ? chars.map(c => {
-            const traits = Object.entries(c.fields).map(([k, f]) => `${k.replace(/_/g, ' ')}: ${formatValue(f)}${f.src === 'roll' ? ' 🎲' : ''}`).join(' · ');
-            const label = c.tier === 'persona' ? 'you' : c.tier;
-            const present = r.state.scene.present.includes(c.id) ? ' (present)' : '';
-            return el('div', { class: 'se-char' }, el('b', { text: c.name }), ` [${label}]${present} `, el('span', { class: 'se-dim', text: traits || 'no traits yet' }));
-        }) : [el('div', { class: 'se-dim', text: 'Nobody yet.' })]));
+        // cast file
+        const cc = engine.chatCast;
+        const installed = engine.casts?.list() ?? [];
+        const keepCast = castSelect.value;
+        castSelect.replaceChildren(el('option', { value: '', text: installed.length ? 'installed casts…' : 'no casts installed' }),
+            ...installed.map(x => el('option', { value: x.id, text: `${x.name}${x.edition ? ` (${x.edition})` : ''}` })));
+        castSelect.value = installed.some(x => x.id === keepCast) ? keepCast : (cc?.id ?? '');
+        castStatus.textContent = !cc
+            ? 'No cast for this chat. Import a cast file, then choose it here.'
+            : cc.refused
+                ? `This chat's cast can't be used: ${cc.refused}`
+                : `This chat uses ${cc.name}${cc.edition ? ` (edition ${cc.edition})` : ''}.${cc.fromCard ? ' (This card\'s usual cast; click "Use in this chat" to keep it.)' : ''}${cc.updated ? ' It was updated since this chat chose it: new characters use the new version; existing ones keep theirs until you click "Update to current cast".' : ''}`;
+        buildAskForm();
+
+        // queue
+        const queue = engine.queued();
+        queueBox.replaceChildren(...(queue.length ? [
+            el('div', { class: 'se-dim', text: 'Waiting for your next message:' }),
+            ...queue.map(q => el('div', { class: 'se-queue-item' },
+                q.what === 'promote'
+                    ? `Promote ${q.name}`
+                    : `${q.count} × ${engine.chatCast?.cast?.kinds[q.kind]?.name ?? q.kind}${q.group ? ` (${q.group})` : ''}`,
+                Object.keys(q.specifics ?? {}).length ? el('span', { class: 'se-dim', text: ` ${Object.entries(q.specifics).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${[].concat(v).join(', ')}`).join('; ')}` }) : null,
+                el('span', { class: 'se-link', text: ' remove', onclick: () => engine.removeQueued(q.id) }))),
+        ] : []));
+
+        // characters
+        castBox.replaceChildren(...(chars.length ? chars.map(c => characterRow(c, r)) : [el('div', { class: 'se-dim', text: 'Nobody yet.' })]));
 
         // character picker (keep selection)
         const keep = charSelect.value;
@@ -243,6 +424,65 @@ export function createPanel(engine, registry, display = null) {
             ? `Saved for this chat: ${ruleFields.join(', ')}.`
             : 'Saved for this chat: nothing extra (default rules).';
     }
+
+    /** One character: traits, worked-out body sizes, and what you can do with them. */
+    function characterRow(c, r) {
+        const traits = Object.entries(c.fields)
+            .filter(([k]) => k !== 'body_variation')
+            .map(([k, f]) => `${k.replace(/_/g, ' ')}: ${formatValue(f)}${f.src === 'roll' ? ' 🎲' : ''}${f.parts ? ' (+🎲)' : ''}`).join(' · ');
+        const label = c.tier === 'persona' ? 'you' : c.tier;
+        const present = r.state.scene.present.includes(c.id) ? ' (present)' : '';
+        const body = engine.deriveFor(c.id).scale;
+        const bodyText = body?.ok
+            ? `${body.planName}: ${Object.entries(body.dims).map(([k, v]) => `${k.replace(/_/g, ' ')} ${Math.round(v)} cm`).join(', ')}${body.estimated ? ' (from written sizes)' : ''}`
+            : null;
+        const cast = engine.chatCast?.cast;
+        const actions = [];
+        if (cast && c.tier === 'extra') {
+            actions.push(el('span', { class: 'se-link', text: 'promote', onclick: async () => {
+                const res = await engine.queueRequest({ promote: c.id, kind: askKind.value || undefined });
+                toast(res.ok ? 'success' : 'warning', res.ok ? `${c.name} will be promoted with your next message.` : res.problems.join(' '));
+            } }));
+        }
+        if (cast && c.tier === 'rolled' && c.castRef?.kind) {
+            actions.push(el('span', { class: 'se-link', text: 're-roll', onclick: async () => {
+                const res = await engine.reroll(c.id);
+                toast(res.ok ? 'success' : 'warning', res.ok ? `${c.name} re-rolled. Undo it in the log if you want the old roll back.` : res.reason);
+            } }));
+        }
+        if (cast && c.castRef?.cast === cast.id && c.castRef.hash !== engine.chatCast.hash) {
+            actions.push(el('span', { class: 'se-link', text: 'update to current cast', onclick: async () => {
+                const res = await engine.updateToCurrentCast(c.id);
+                toast(res.ok ? 'success' : 'warning', res.ok ? `${c.name} now follows the current ${cast.name}.` : res.reason);
+            } }));
+        }
+        const ver = c.castRef?.cast ? `${c.castRef.name ?? c.castRef.cast}${c.castRef.edition ? ` ${c.castRef.edition}` : ''}` : null;
+        return el('div', { class: 'se-char', 'data-char': c.id },
+            el('b', { text: c.name }), ` [${label}]${present} `,
+            ver ? el('span', { class: 'se-dim', text: `(${ver}) ` }) : null,
+            el('span', { class: 'se-dim', text: traits || 'no traits yet' }),
+            bodyText ? el('div', { class: 'se-dim se-body', text: bodyText }) : null,
+            c.rules?.fields ? el('div', { class: 'se-dim', text: `Own rules: ${Object.entries(c.rules.fields).map(([k, x]) => `${k.replace(/_/g, ' ')} ${x.kind === 'changeable' ? 'changeable' : (x.event ? 'change-event only' : 'fixed')}`).join(', ')}` }) : null,
+            actions.length ? el('div', { class: 'se-char-actions' }, ...actions.flatMap((a, i) => (i ? [' · ', a] : [a]))) : null);
+    }
+
+    // --- Rules for one character -----------------------------------------------------------
+    // (values are prefixed so they never collide with the "Edit a trait" mode select)
+    const ruleField = el('input', { class: 'text_pole', placeholder: 'trait for this character' });
+    const ruleSelect = el('select', { class: 'text_pole' },
+        el('option', { value: 'r-fixed', text: 'fixed' }),
+        el('option', { value: 'r-changeable', text: 'changeable' }),
+        el('option', { value: 'r-event', text: 'change-event only' }),
+        el('option', { value: 'r-cast', text: 'follow the cast' }));
+    const ruleBtn = el('div', { class: 'menu_button', onclick: async () => {
+        const char = charSelect.value;
+        const field = ruleField.value.trim();
+        if (!char || !field) return toast('warning', 'Pick a character (above) and a trait.');
+        const rule = { 'r-fixed': 'fixed', 'r-changeable': 'changeable', 'r-event': 'event', 'r-cast': null }[ruleSelect.value];
+        const res = await engine.setCharacterRule(char, field, rule);
+        toast(res.ok ? 'success' : 'warning', res.ok ? 'Saved for this character. A rule set for the whole chat still wins.' : res.reason);
+    } }, 'Set rule');
+    rulesRow.replaceChildren(ruleField, ruleSelect, ruleBtn);
 
     engine.onUpdate(render);
     render();

@@ -5,14 +5,19 @@
 //   id, v: 1, name, aliases: [],
 //   tier: 'extra' | 'rolled' | 'hand-written' | 'persona',
 //   origin: { how: 'requested'|'rolled'|'extra'|'promoted'|'clock'|'by-hand'|'hand-written'|'persona', turn },
-//   castRef: { cast, template } | null,
-//   fields: { [name]: { value, unit?, metric?, metricUnit?, src: 'you'|'story'|'roll', turn } }
+//   castRef: { cast, kind, edition, hash } | null,   the cast version it was rolled from (Phase 2)
+//   basis: { overrides, multipliers } | null,        its own body settings (src/core/cast/basis.js)
+//   rules: { fields } | null,                        its own trait-rule overrides (src/core/rules.js)
+//   placeholder: true | undefined,                   named "New student" until the dice name it
+//   fields: { [name]: { value, unit?, metric?, metricUnit?, src: 'you'|'story'|'roll', turn,
+//                       parts?: [{ src, value }] } }   parts: an append trait's pieces by source
 // }
 // Body plan is the field `body_plan`, and body features the field `features`
 // ([{ what, where }]), so the same fixed/changeable/change-event rules apply to them.
 
 import { canOverwrite, fieldRule, formatValue, isSource, normalizeFieldName, parseMeasurement } from './fields.js';
 import { isPlainObject } from './util.js';
+import { rulesOf } from './rules.js';
 
 export const CHARACTER_VERSION = 1;
 const TIERS = new Set(['extra', 'rolled', 'hand-written', 'persona']);
@@ -74,6 +79,33 @@ function fitMeasurement(data, ctx, field) {
     return { ok: false, reason: `${label} is a measurement (${formatValue(current)}). Give a number with a unit, for example ${example}.` };
 }
 
+const SOURCE_ORDER = ['roll', 'story', 'you'];
+
+/** Replace the rolled part of a field (null removes it), keeping the parts you and the story set. */
+function withRolledPart(entry, value, joiner = '; ', turn = null) {
+    const parts = (entry?.parts ?? (entry ? [{ src: entry.src, value: entry.value }] : [])).filter(p => p.src !== 'roll');
+    if (value !== null && value !== undefined && !(Array.isArray(value) && !value.length)) parts.push({ src: 'roll', value });
+    if (!parts.length) return undefined;
+    const listy = parts.some(p => Array.isArray(p.value));
+    let joined;
+    if (listy) {
+        joined = [];
+        for (const p of parts) {
+            for (const it of (Array.isArray(p.value) ? p.value : [p.value])) {
+                const key = JSON.stringify(isPlainObject(it) ? String(it.what).toLowerCase() : String(it).toLowerCase());
+                if (!joined.some(x => JSON.stringify(isPlainObject(x) ? String(x.what).toLowerCase() : String(x).toLowerCase()) === key)) joined.push(it);
+            }
+        }
+    } else joined = parts.map(p => String(p.value)).filter(Boolean).join(joiner ?? '; ');
+    const src = parts.reduce((best, p) => (SOURCE_ORDER.indexOf(p.src) > SOURCE_ORDER.indexOf(best) ? p.src : best), 'roll');
+    const out = { value: joined, src, turn: entry?.turn ?? turn ?? null };
+    if (parts.length > 1 || parts[0].src !== src) out.parts = parts;
+    else if (parts[0].src === 'roll' && entry?.parts) out.parts = parts;
+    return out;
+}
+
+const REROLL_PARTS = new Set(['field.clear', 'field.set', 'field.add', 'character.rename', 'character.rebase']);
+
 export const rosterModule = {
     id: 'roster',
     version: 1,
@@ -99,9 +131,12 @@ export const rosterModule = {
                     aliases: Array.isArray(data.aliases) ? data.aliases.map(String) : [],
                     tier: data.tier,
                     origin: { how: data.origin?.how ?? 'by-hand', turn: ctx.turn ?? null },
-                    castRef: data.castRef ?? null,
+                    castRef: isPlainObject(data.castRef) ? { ...data.castRef } : null,
+                    basis: isPlainObject(data.basis) ? data.basis : null,
+                    rules: null,
                     fields: normalizeFields(data.fields, src, ctx.turn),
                 };
+                if (data.placeholder) slice.characters[data.id].placeholder = true;
                 return slice;
             },
             describe(data) {
@@ -119,7 +154,7 @@ export const rosterModule = {
                 const src = data.src === 'roll' ? 'roll' : 'you';
                 const field = normalizeFieldName(data.field);
                 const current = ctx.state.roster.characters[data.char].fields[field];
-                const rule = fieldRule(ctx.rules, field);
+                const rule = fieldRule(rulesOf(ctx, data.char), field);
                 if (!canOverwrite(current, src, rule)) {
                     return { ok: false, reason: `The dice can't replace ${charName(ctx, data.char)}'s ${field.replace(/_/g, ' ')}: it was already set by ${current.src === 'you' ? 'you' : 'the story'}.` };
                 }
@@ -147,7 +182,7 @@ export const rosterModule = {
                 if (problem) return { ok: false, reason: problem };
                 const field = normalizeFieldName(data.field);
                 const current = ctx.state.roster.characters[data.char].fields[field];
-                const rule = fieldRule(ctx.rules, field);
+                const rule = fieldRule(rulesOf(ctx, data.char), field);
                 if (rule.kind === 'fixed' && current) {
                     return { ok: false, reason: `Ignored: ${charName(ctx, data.char)}'s ${field.replace(/_/g, ' ')} is a fixed trait (${formatValue(current)}). The narrator described it differently, but fixed traits only change through a deliberate change event.` };
                 }
@@ -178,7 +213,7 @@ export const rosterModule = {
                     return { ok: false, reason: 'A change event needs a cause (what happened in the story).' };
                 }
                 const field = normalizeFieldName(data.field);
-                const rule = fieldRule(ctx.rules, field);
+                const rule = fieldRule(rulesOf(ctx, data.char), field);
                 if (rule.kind !== 'fixed') {
                     return { ok: false, reason: `${field.replace(/_/g, ' ')} is a changeable trait; it changes with ordinary updates, not change events.` };
                 }
@@ -199,6 +234,182 @@ export const rosterModule = {
             describe(data, ctx) {
                 const prev = ctx.state.roster.characters[data.char]?.fields[data.field];
                 return `CHANGE EVENT: ${charName(ctx, data.char)}'s ${data.field.replace(/_/g, ' ')} ${prev ? `changed from ${formatValue(prev)} ` : ''}to ${formatValue(data)}. Cause: ${data.cause}`;
+            },
+        },
+
+        // The rolled part of an append trait (the user's own part is kept; a re-roll replaces only
+        // this part). Lists and features add items; text is joined with the trait's joiner.
+        'field.add': {
+            validate(data, ctx) {
+                const problem = checkTarget(data, ctx);
+                if (problem) return { ok: false, reason: problem };
+                return { ok: true, data: { ...data, field: normalizeFieldName(data.field), src: 'roll' } };
+            },
+            apply(slice, data, ctx) {
+                const c = slice.characters[data.char];
+                c.fields[data.field] = withRolledPart(c.fields[data.field], data.value, data.joiner, ctx.turn);
+                return slice;
+            },
+            describe(data, ctx) {
+                return `${charName(ctx, data.char)}: ${data.field.replace(/_/g, ' ')} gets a rolled addition: ${formatValue({ value: data.value })}.`;
+            },
+        },
+
+        // Remove a value the dice set (a re-roll that no longer rolls it). Never removes what you
+        // or the story set.
+        'field.clear': {
+            validate(data, ctx) {
+                const c = ctx.state.roster.characters[data?.char];
+                if (!c) return { ok: false, reason: `There is no character with id ${data?.char}.` };
+                const field = normalizeFieldName(data.field);
+                const cur = c.fields[field];
+                if (!cur) return { ok: false, reason: 'There is nothing to clear.' };
+                if (cur.src !== 'roll' && !cur.parts?.some(p => p.src === 'roll')) return { ok: false, reason: `${field.replace(/_/g, ' ')} wasn't set by the dice, so a re-roll keeps it.` };
+                return { ok: true, data: { char: data.char, field } };
+            },
+            apply(slice, data) {
+                const c = slice.characters[data.char];
+                const cur = c.fields[data.field];
+                if (cur.parts?.some(p => p.src !== 'roll')) c.fields[data.field] = withRolledPart(cur, null);
+                else delete c.fields[data.field];
+                return slice;
+            },
+            describe(data, ctx) {
+                return `${charName(ctx, data.char)}: rolled ${data.field.replace(/_/g, ' ')} cleared.`;
+            },
+        },
+
+        // The dice name a character that was asked for without a name; you can always rename.
+        'character.rename': {
+            validate(data, ctx) {
+                const c = ctx.state.roster.characters[data?.char];
+                if (!c) return { ok: false, reason: `There is no character with id ${data?.char}.` };
+                if (typeof data.name !== 'string' || !data.name.trim()) return { ok: false, reason: 'The new name is empty.' };
+                const src = data.src === 'roll' ? 'roll' : 'you';
+                if (src === 'roll' && !c.placeholder) return { ok: false, reason: `${c.name} already has a name, so the dice keep it.` };
+                return { ok: true, data: { char: data.char, name: data.name.trim(), src } };
+            },
+            apply(slice, data) {
+                const c = slice.characters[data.char];
+                c.name = data.name;
+                delete c.placeholder;
+                return slice;
+            },
+            describe(data, ctx) {
+                return `${charName(ctx, data.char)} is named ${data.name}${data.src === 'roll' ? ' (rolled)' : ''}.`;
+            },
+        },
+
+        // An unrolled extra becomes a full character; the dice fill in what isn't known yet.
+        'character.promote': {
+            validate(data, ctx) {
+                const c = ctx.state.roster.characters[data?.char];
+                if (!c) return { ok: false, reason: `There is no character with id ${data?.char}.` };
+                if (c.tier !== 'extra') return { ok: false, reason: `${c.name} is already a full character.` };
+                return { ok: true, data };
+            },
+            apply(slice, data, ctx) {
+                const c = slice.characters[data.char];
+                c.tier = 'rolled';
+                c.origin = { how: data.how === 'clock' ? 'clock' : 'promoted', turn: ctx.turn ?? null };
+                if (isPlainObject(data.castRef)) c.castRef = { ...data.castRef };
+                return slice;
+            },
+            describe(data, ctx) {
+                return `Promoted ${charName(ctx, data.char)} to a full character.`;
+            },
+        },
+
+        // Which cast version a character follows (its rules and body settings). Set by a roll,
+        // or by "Update to current cast".
+        'character.rebase': {
+            validate(data, ctx) {
+                const c = ctx.state.roster.characters[data?.char];
+                if (!c) return { ok: false, reason: `There is no character with id ${data?.char}.` };
+                if (!isPlainObject(data.castRef) || typeof data.castRef.cast !== 'string') return { ok: false, reason: 'No cast was named.' };
+                return { ok: true, data, notes: Array.isArray(data.notes) ? data.notes : [] };
+            },
+            apply(slice, data) {
+                const c = slice.characters[data.char];
+                c.castRef = { ...(c.castRef ?? {}), ...data.castRef };
+                c.basis = isPlainObject(data.basis) ? data.basis : null;
+                return slice;
+            },
+            describe(data, ctx) {
+                const prev = ctx.state.roster.characters[data.char]?.castRef;
+                const ed = data.castRef.edition ? ` (edition ${data.castRef.edition})` : '';
+                if (data.update && prev?.hash && prev.hash !== data.castRef.hash) {
+                    return `${charName(ctx, data.char)} now follows the current ${data.castRef.name ?? data.castRef.cast}${ed}${prev.edition ? `, was edition ${prev.edition}` : ''}.`;
+                }
+                return `${charName(ctx, data.char)} follows ${data.castRef.name ?? data.castRef.cast}${ed}.`;
+            },
+        },
+
+        // A re-roll from the panel, as ONE change so one undo takes it all back: the rolled traits
+        // cleared, the new roll set or added, and the character's cast copy replaced. Each part is
+        // checked like the change it stands for; a part that can't apply is left out and noted.
+        'character.reroll': {
+            validate(data, ctx) {
+                const c = ctx.state.roster.characters[data?.char];
+                if (!c) return { ok: false, reason: `There is no character with id ${data?.char}.` };
+                if (!Array.isArray(data.steps) || !data.steps.length) return { ok: false, reason: 'Nothing to re-roll.' };
+                const work = { ...ctx.state, roster: structuredClone(ctx.state.roster) };
+                const wctx = { ...ctx, state: work };
+                const steps = [];
+                const notes = [];
+                for (const st of data.steps) {
+                    if (!REROLL_PARTS.has(st?.type) || st.data?.char !== data.char) continue;
+                    const h = rosterModule.changes[st.type];
+                    const v = h.validate(st.data, wctx);
+                    if (!v?.ok) {
+                        if (v?.reason) notes.push(v.reason);
+                        continue;
+                    }
+                    const d = v.data ?? st.data;
+                    work.roster = h.apply(work.roster, d, wctx) ?? work.roster;
+                    steps.push({ type: st.type, data: d });
+                    if (Array.isArray(v.notes)) notes.push(...v.notes);
+                }
+                if (!steps.length) return { ok: false, reason: notes.join(' ') || 'Nothing to re-roll.' };
+                return { ok: true, data: { char: data.char, steps }, notes };
+            },
+            apply(slice, data, ctx) {
+                let out = slice;
+                for (const st of data.steps) out = rosterModule.changes[st.type].apply(out, st.data, ctx) ?? out;
+                return out;
+            },
+            describe(data, ctx) {
+                const steps = Array.isArray(data?.steps) ? data.steps : [];
+                const n = steps.filter(x => x.type === 'field.set' || x.type === 'field.add').length;
+                const ref = steps.find(x => x.type === 'character.rebase')?.data?.castRef;
+                const from = ref ? ` from ${ref.name ?? ref.cast}${ref.edition ? ` (edition ${ref.edition})` : ''}` : '';
+                return `${charName(ctx, data.char)} re-rolled${from}: ${n} trait${n === 1 ? '' : 's'} from the dice.`;
+            },
+        },
+
+        // One character's own rule for a trait (null clears it). The chat's rule still wins.
+        'character.rules': {
+            validate(data, ctx) {
+                const c = ctx.state.roster.characters[data?.char];
+                if (!c) return { ok: false, reason: `There is no character with id ${data?.char}.` };
+                const field = normalizeFieldName(data.field);
+                if (!field) return { ok: false, reason: 'No trait was named.' };
+                if (data.rule !== null && !['fixed', 'changeable', 'event'].includes(data.rule)) return { ok: false, reason: 'A rule is fixed, changeable or event.' };
+                return { ok: true, data: { char: data.char, field, rule: data.rule } };
+            },
+            apply(slice, data) {
+                const c = slice.characters[data.char];
+                const fields = { ...(c.rules?.fields ?? {}) };
+                if (data.rule === null) delete fields[data.field];
+                else fields[data.field] = data.rule === 'changeable' ? { kind: 'changeable' } : { kind: 'fixed', event: data.rule === 'event' };
+                c.rules = Object.keys(fields).length ? { fields } : null;
+                return slice;
+            },
+            describe(data, ctx) {
+                const words = { fixed: 'fixed', changeable: 'changeable', event: 'fixed, can change through a change event' };
+                return data.rule === null
+                    ? `${charName(ctx, data.char)}: ${data.field.replace(/_/g, ' ')} follows the cast's rule again.`
+                    : `${charName(ctx, data.char)}: ${data.field.replace(/_/g, ' ')} is now ${words[data.rule]} for this character.`;
             },
         },
 

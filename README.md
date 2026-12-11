@@ -6,7 +6,22 @@ message that caused it, so swipes, edits, deletes and branches keep it right aut
 Before the narrator writes, it adds a few short factual lines to the prompt, under a hard token
 cap.
 
-**Version 0.2.2** is the foundation plus an in-chat display. What you get:
+**Version 0.3.0** adds casts and a dice roller to the foundation and the in-chat display. What
+you get:
+
+- **Casts and the dice.** A cast file describes a setting's characters: species, body plans,
+  traits, word lists, variants and named NPCs. Import one in the panel's **Cast file** section
+  and use it in a chat. Ask for characters under **Ask for characters** (a kind, how many, and
+  anything you want fixed, such as a breed, a year or a height limit). They are rolled when you
+  send your next message, offline and at no token cost, and the narrator gets a short arrival
+  note to introduce them. Swiping the reply re-rolls them; swiping back restores the first roll.
+  Extras can be promoted to full characters; any rolled character can be re-rolled, with one
+  undo.
+- **Body sizes.** Each character's sizes (height, length, shoulder width, tail and so on) are
+  worked out from their weight and body plan using the cast's numbers. Nothing is stored, so a
+  change of weight updates everything.
+- **Characters keep their own copy of the cast.** Editing a cast never changes characters you
+  already have; each has an "update to current cast" link when you want it to.
 
 - **A HUD bar at the top of each reply**, drawn from the HUD line: date and time, location, a
   weather icon with the weather and temperature, and the season. The sun icon becomes a moon at
@@ -26,8 +41,8 @@ cap.
   narrator is being told, and a change log you can undo from. "Copy state + log" copies it all
   for a bug report.
 
-Coming next, as separate modules: a dice roller that rolls characters from a cast file, a
-per-turn reading of the story, character cards, scale and space for different body plans,
+Coming next, as separate modules: a per-turn reading of the story (asking for characters in
+plain English, who is present), character cards, scale and space for different body plans,
 relationships, and faction timers.
 
 ## Requirements
@@ -87,7 +102,8 @@ features: tattoo, left forearm; scar, right eyebrow
 [/story-engine]
 ```
 
-Without a block, your character is simply left out of size math.
+Without a block, your character is simply left out of size math. With a cast in the chat, the
+rest of your sizes follow from what you wrote (give a weight, or a height, or both).
 
 ## Hand-written NPCs
 
@@ -103,8 +119,16 @@ outfit: charcoal suit
 [/story-engine]
 ```
 
+## Cast files
+
+A cast is a JSON file with `"storyEngineCast": 1` at the top (cast format 1). Story Engine checks
+it when you import it and refuses a cast with a different format number, or with errors, with a
+message saying what to fix. Imported casts are kept in SillyTavern's user files folder
+(`data/<user>/user/files/`, named `story-engine-cast-…json`); the panel's **Remove** button
+deletes one. Characters already made from a cast keep everything they have.
+
 ## Your data
 
 Everything Story Engine records lives inside your chat files, on the messages that caused it.
-Nothing is stored anywhere else and nothing is sent anywhere except the lines it adds to the
-narrator's prompt.
+Casts you import are kept in SillyTavern's user files folder. Nothing is sent anywhere except
+the lines Story Engine adds to the narrator's prompt.

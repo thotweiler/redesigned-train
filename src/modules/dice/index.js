@@ -1,0 +1,263 @@
+// Dice module: rolls characters from the chat's cast. Offline, zero tokens.
+//
+// - Requests come from the panel's queue (Phase 2; the per-turn call adds plain-English requests in
+//   Phase 3). The queue is used by the next send: the new characters are created on that message,
+//   and the dice roll them for the reply (a swipe re-rolls them; swiping back restores the old roll).
+// - The roll stores inputs only (traits, weight, per-character variation). Body measurements come
+//   from the Scale module through the registry.
+// - Each rolled character records the cast version it came from (castRef) and its own body
+//   settings (basis); the cast's rules and body plans for that version are kept once per chat as a
+//   snapshot. Cast edits never change existing characters until the user re-rolls or updates them.
+// - While the reply that holds a roll is being written, the narrator gets a short arrival sheet.
+
+import { formatValue } from '../../core/fields.js';
+import { isPlainObject, makeId } from '../../core/util.js';
+import { findModifier } from '../../core/cast/load.js';
+import { rollCharacter } from '../../core/cast/roll.js';
+import { checkRequest, requestMenu } from './requests.js';
+
+export const ARRIVAL_PRIORITY = { basics: 800, details: 400 };
+
+export const diceModule = {
+    id: 'dice',
+    version: 1,
+    name: 'Dice',
+    perChat: { default: true, label: 'Dice (roll characters from the cast)' },
+    reads: ['roster'],
+    initialState: () => ({}),
+    changes: {},
+    // Helpers the engine and panel use through the registry (they never import this module).
+    checkRequest: (cast, req) => checkRequest(cast, req),
+    requestMenu: (cast) => requestMenu(cast),
+    rollFor: (ctx, c, kind, bounds) => rollFor(ctx, c, kind, bounds),
+    arrivalSheet: (cast, ch, body, opts) => arrivalSheet(cast, ch, body, opts),
+
+    /** Turn the queued panel requests into new characters and roll requests on this message. */
+    readMessage(text, ctx) {
+        const changes = [];
+        const requests = [];
+        const cast = ctx.cast;
+        for (const item of ctx.queued ?? []) {
+            if (!cast) break;
+            if (item.what === 'promote') {
+                const c = ctx.state.roster.characters[item.char];
+                if (!c) continue;
+                changes.push({ module: 'roster', type: 'character.promote', origin: 'request', data: { char: item.char, castRef: castRefFor(cast, ctx.castHash, item.kind) } });
+                for (const ch of specificChanges(item.char, item.specifics, c)) changes.push(ch);
+                requests.push({ type: 'roll', data: { chars: [item.char], kind: item.kind, bounds: item.bounds ?? {}, shared: [], promoted: true } });
+                continue;
+            }
+            const ids = [];
+            const kindName = cast.kinds[item.kind]?.name ?? item.kind;
+            for (let i = 0; i < (item.count ?? 1); i++) {
+                const id = makeId('c', ctx.rng);
+                ids.push(id);
+                const named = typeof item.specifics?.name === 'string' && item.specifics.name.trim() && (item.count ?? 1) === 1;
+                const fields = {};
+                for (const [k, v] of Object.entries(item.specifics ?? {})) {
+                    if (k === 'name') continue;
+                    fields[k] = toField(v);
+                }
+                changes.push({
+                    module: 'roster',
+                    type: 'character.create',
+                    origin: 'request',
+                    data: {
+                        id,
+                        name: named ? item.specifics.name.trim() : `New ${kindName.toLowerCase()}${(item.count ?? 1) > 1 ? ` ${i + 1}` : ''}`,
+                        placeholder: !named,
+                        tier: 'rolled',
+                        origin: { how: 'requested' },
+                        src: 'you',
+                        castRef: castRefFor(cast, ctx.castHash, item.kind),
+                        fields,
+                    },
+                });
+            }
+            requests.push({ type: 'roll', data: { chars: ids, kind: item.kind, bounds: item.bounds ?? {}, shared: item.shared ?? [] } });
+        }
+        return { changes, requests };
+    },
+
+    /** Roll the characters of one request (fresh dice every time: swipes re-roll). */
+    roll(request, ctx) {
+        if (request.type !== 'roll' || !ctx.cast) return [];
+        const out = [];
+        const d = request.data;
+        let first = null;
+        for (const id of d.chars ?? []) {
+            const c = ctx.state.roster.characters[id];
+            if (!c) continue;
+            const extra = {};
+            if (first && d.shared?.length) for (const t of d.shared) if (first.values[t]) extra[t] = { ...first.values[t], src: 'story' };
+            const res = rollFor(ctx, c, d.kind, d.bounds, extra, out, { promoted: Boolean(d.promoted) });
+            if (!first) first = res;
+            out.push(...res.changes);
+        }
+        return out;
+    },
+
+    /** Arrival sheets: only while the reply that holds the roll is being written. */
+    inject(state, ctx) {
+        const rs = ctx.pendingRollSet;
+        if (!rs || !ctx.cast) return [];
+        const order = [];
+        for (const c of rs.changes) {
+            if (c.module !== 'roster' || c.type !== 'character.rebase') continue;
+            if (!order.includes(c.data.char)) order.push(c.data.char);
+        }
+        const promotedIds = new Set(rs.changes.filter(c => c.data?.promoted).map(c => c.data.char));
+        const lines = [];
+        order.forEach((id, i) => {
+            const ch = state.roster.characters[id];
+            if (!ch) return;
+            const body = ctx.registry?.derive?.(ch, { cast: ctx.cast, snapshots: ctx.snapshots })?.scale ?? null;
+            const sheet = arrivalSheet(ctx.cast, ch, body, { promoted: promotedIds.has(id) });
+            if (sheet.basics) lines.push({ text: sheet.basics, priority: ARRIVAL_PRIORITY.basics - i / 100 });
+            if (sheet.details) lines.push({ text: sheet.details, priority: ARRIVAL_PRIORITY.details - i / 100 });
+        });
+        return lines;
+    },
+};
+
+/** The cast reference a new or re-rolled character gets. */
+export function castRefFor(cast, hash, kind) {
+    return { cast: cast.id, name: cast.name, kind: kind ?? null, edition: cast.edition || null, hash: hash ?? null };
+}
+
+function toField(v) {
+    if (isPlainObject(v) && 'value' in v) return { ...v, src: 'you' };
+    return { value: v, src: 'you' };
+}
+
+function specificChanges(char, specifics, c) {
+    const out = [];
+    for (const [k, v] of Object.entries(specifics ?? {})) {
+        if (k === 'name') {
+            if (String(v).trim() && String(v).trim() !== c.name) out.push({ module: 'roster', type: 'character.rename', origin: 'request', data: { char, name: String(v).trim(), src: 'you' } });
+            continue;
+        }
+        out.push({ module: 'roster', type: 'field.set', origin: 'request', data: { char, field: k, ...toField(v), src: 'you' } });
+    }
+    return out;
+}
+
+/**
+ * Roll one character: everything you or the story already set is kept; the rest is rolled.
+ * @returns {{ values: object, changes: object[] }}
+ */
+export function rollFor(ctx, c, kindId, bounds = {}, extraFixed = {}, earlier = [], { promoted = false } = {}) {
+    const cast = ctx.cast;
+    const fixed = {};
+    for (const [k, f] of Object.entries(c.fields)) {
+        if (f.src === 'roll' && !f.parts) continue;
+        if (k === 'body_variation') continue;
+        const mine = f.parts ? f.parts.filter(p => p.src !== 'roll') : null;
+        const value = mine ? (mine.length === 1 ? mine[0].value : mine.flatMap(p => [].concat(p.value))) : f.value;
+        if (mine && !mine.length) continue;
+        fixed[k] = { value, unit: f.unit, metric: f.metric, metricUnit: f.metricUnit, src: mine ? mine[mine.length - 1].src : f.src };
+    }
+    Object.assign(fixed, extraFixed);
+    if (!c.placeholder) fixed.name = { value: c.name, src: 'you' };
+    const taken = takenInChat(ctx.state, c.id, earlier);
+    const derive = (plan, fields) => ctx.registry?.measure?.(plan, fields) ?? null;
+    const res = rollCharacter(cast, kindId ?? c.castRef?.kind ?? Object.keys(cast.kinds)[0], { rng: ctx.rng, fixed, bounds, taken, derive });
+    const changes = [];
+    for (const [k, e] of Object.entries(res.values)) {
+        if (k === 'name') {
+            if (c.placeholder) changes.push({ module: 'roster', type: 'character.rename', data: { char: c.id, name: String(e.value), src: 'roll' } });
+            continue;
+        }
+        changes.push({ module: 'roster', type: 'field.set', data: { char: c.id, field: k, ...e, src: 'roll' } });
+    }
+    for (const [k, e] of Object.entries(res.appended)) {
+        changes.push({ module: 'roster', type: 'field.add', data: { char: c.id, field: k, value: e.value, joiner: cast.traits[k]?.joiner ?? '; ' } });
+    }
+    // Values shared with the first member of a group (roommates share a year and a dorm) are this
+    // character's too. They came from the dice, so a swipe rolls them again.
+    for (const [k, e] of Object.entries(extraFixed)) {
+        if (c.fields[k] || res.values[k] || res.appended[k]) continue;
+        const { src: _src, ...entry } = e;
+        changes.push({ module: 'roster', type: 'field.set', data: { char: c.id, field: k, ...entry, src: 'roll' } });
+    }
+    changes.push({
+        module: 'roster',
+        type: 'character.rebase',
+        data: {
+            char: c.id,
+            castRef: castRefFor(cast, ctx.castHash, kindId ?? c.castRef?.kind),
+            basis: res.basis,
+            notes: res.notes.length ? res.notes : undefined,
+            promoted: promoted || undefined,
+        },
+    });
+    return { values: res.values, changes };
+}
+
+/** Names and values already used in this chat (for names and lists that never repeat in a chat). */
+function takenInChat(state, selfId, earlier = []) {
+    const names = new Set();
+    const words = new Set();
+    const addText = (t) => {
+        const s = String(t ?? '').toLowerCase().trim();
+        if (!s) return;
+        words.add(s);
+        for (const w of s.split(/[\s,;]+/)) if (w) words.add(w);
+    };
+    for (const c of Object.values(state.roster.characters)) {
+        if (c.id === selfId) continue;
+        if (!c.placeholder) {
+            names.add(c.name.toLowerCase());
+            addText(c.name);
+        }
+        for (const a of c.aliases ?? []) addText(a);
+        for (const [k, f] of Object.entries(c.fields)) {
+            if (k === 'body_variation') continue;
+            for (const v of [].concat(f.value)) addText(isPlainObject(v) ? v.what : v);
+        }
+    }
+    // Characters rolled earlier in the same request (not in the state yet).
+    for (const ch of earlier) {
+        if (ch.type === 'character.rename') { names.add(String(ch.data.name).toLowerCase()); addText(ch.data.name); }
+        if (ch.type === 'field.set' && ch.data.field !== 'body_variation') for (const v of [].concat(ch.data.value)) addText(isPlainObject(v) ? v.what : v);
+        if (ch.type === 'field.add') for (const v of [].concat(ch.data.value)) addText(isPlainObject(v) ? v.what : v);
+    }
+    return { names, chat: { get: () => words } };
+}
+
+// ---- Arrival sheets ---------------------------------------------------------------------------
+
+/**
+ * Two lines per newcomer: basics (kept first) and details (dropped first under the token cap).
+ * Trait order and which line a trait goes in come from the cast (`narrator`).
+ */
+export function arrivalSheet(cast, ch, body, { promoted = false } = {}) {
+    const kindName = cast.kinds[ch.castRef?.kind]?.name ?? null;
+    const basics = [];
+    const details = [];
+    for (const t of Object.values(cast.traits)) {
+        if (t.key === 'name' || t.type === 'hidden' || !t.narrator) continue;
+        const f = ch.fields[t.key];
+        if (!f || f.value === undefined || f.value === null || f.value === '' || (Array.isArray(f.value) && !f.value.length)) continue;
+        const text = valueText(cast, t, f);
+        if (!text) continue;
+        (t.narrator === 'basics' ? basics : details).push(`${t.label}: ${text}`);
+        if (t.key === 'weight' && body?.height) basics.push(`height: ${Math.round(body.height)} cm`);
+    }
+    if (body?.height && !cast.traits.weight?.narrator && !basics.some(b => b.startsWith('height:'))) basics.push(`height: ${Math.round(body.height)} cm`);
+    const head = promoted
+        ? '[Story Engine] Promoted (now a full character; these facts are fixed; keep what the story already said)'
+        : '[Story Engine] New arrival (rolled; these facts are fixed; introduce them naturally)';
+    const who = `${ch.name}${kindName ? `, ${kindName.toLowerCase()}` : ''}`;
+    return {
+        basics: `${head}: ${who}. ${basics.join('; ')}${basics.length ? '.' : ''}`.trim(),
+        details: details.length ? `[Story Engine] ${ch.name}, details: ${details.join('; ')}.` : null,
+    };
+}
+
+function valueText(cast, t, f) {
+    if (t.key === 'body_plan') return cast.bodyPlans[f.value]?.name ?? String(f.value);
+    if (t.type === 'modifiers') return [].concat(f.value).map(v => findModifier(cast, v)?.name ?? v).join(', ');
+    if (t.type === 'features') return [].concat(f.value).map(x => (isPlainObject(x) ? (x.where ? `${x.what} on the ${x.where}` : x.what) : String(x))).join(', ');
+    return formatValue(f);
+}
