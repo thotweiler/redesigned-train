@@ -18,3 +18,34 @@
 .story-engine-settings .se-stale { border-left: 3px solid rgba(200, 150, 40, 0.8); padding-left: 4px; }
 .story-engine-settings .se-link { cursor: pointer; text-decoration: underline; opacity: 0.85; }
 .story-engine-settings .se-npc-text { width: 100%; font-family: monospace; }
+
+/* In-chat display (v0.2.0). SillyTavern prefixes classes in message HTML with "custom-"
+   (scripts/chats.js:1920-1932), so these target .custom-se-*. */
+.mes_text .custom-se-hudbar {
+    display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center;
+    padding: 5px 10px; margin: 0 0 8px 0; border-radius: 8px;
+    background: rgba(128, 128, 128, 0.14); border: 1px solid rgba(128, 128, 128, 0.25);
+    font-size: 0.9em; line-height: 1.4;
+}
+.mes_text .custom-se-hud-part { white-space: nowrap; }
+.mes_text .custom-se-hud-weather i { font-size: 1.15em; }
+.mes_text .custom-se-hud-season { opacity: 0.7; }
+.mes_text .custom-se-caststrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 8px 0; }
+.mes_text .custom-se-chip {
+    position: relative; display: inline-block; padding: 1px 9px; border-radius: 999px; cursor: help;
+    font-size: 0.82em; background: rgba(128, 128, 128, 0.18); border: 1px solid rgba(128, 128, 128, 0.3);
+}
+.mes_text .custom-se-dlg { position: relative; cursor: help; text-decoration: underline dotted rgba(128, 128, 128, 0.7); text-underline-offset: 3px; }
+.mes_text .custom-se-dlg-icon { text-decoration: none; opacity: 0.7; font-size: 0.85em; margin-left: 2px; }
+.mes_text .custom-se-card {
+    display: none; position: absolute; z-index: 40; left: 0; top: 100%; margin-top: 4px;
+    min-width: 13em; max-width: 24em; width: max-content; padding: 6px 9px; border-radius: 8px;
+    background: var(--SmartThemeBlurTintColor, #222); color: var(--SmartThemeBodyColor, #ddd);
+    border: 1px solid var(--SmartThemeBorderColor, #555); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    font-style: normal; font-weight: normal; text-decoration: none; white-space: normal; text-align: left; font-size: 0.9em;
+}
+.mes_text .custom-se-card-line { display: block; }
+.mes_text .custom-se-card-key { opacity: 0.75; }
+.mes_text .custom-se-card-dim { opacity: 0.65; font-size: 0.9em; }
+.mes_text .custom-se-chip:hover > .custom-se-card, .mes_text .custom-se-chip:focus > .custom-se-card,
+.mes_text .custom-se-dlg:hover > .custom-se-card, .mes_text .custom-se-dlg:focus > .custom-se-card { display: block; }

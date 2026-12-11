@@ -24,6 +24,7 @@ import {
 import { rebuild } from './rebuild.js';
 import { BLOCK_FORMAT } from './blocks.js';
 import { fingerprint, makeId } from './util.js';
+import { stripTagsForPrompt } from './display.js';
 
 const SKIP_TYPES = new Set(['quiet', 'impersonate']);
 const NEW_REPLY_TYPES = new Set(['normal', 'swipe', 'regenerate', undefined]);
@@ -90,8 +91,11 @@ export class Engine {
      * Called by the generation interceptor, before the narrator writes.
      * Never throws: a failure here must not block the narrator.
      */
-    async onGenerate(type) {
+    async onGenerate(type, promptChat = null) {
         try {
+            // SillyTavern's per-generation copy of the chat: dialogue tags in older narrator
+            // messages are left out to save context. Saved messages are never touched.
+            if (Array.isArray(promptChat)) stripTagsForPrompt(promptChat, { keepLastReplies: 2 });
             if (SKIP_TYPES.has(type)) return { skipped: true };
             const chat = this.host.getChat();
             let dirty = false;

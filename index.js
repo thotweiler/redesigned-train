@@ -5,6 +5,7 @@ import { Engine } from './src/core/engine.js';
 import { createRegistry } from './src/registry-setup.js';
 import { createHost, getSettings } from './src/st/host.js';
 import { createPanel } from './src/st/panel.js';
+import { installDisplay } from './src/st/display.js';
 
 const LOG = '[Story Engine]';
 let personaModule = null;
@@ -22,8 +23,10 @@ const engine = new Engine(host, registry);
 globalThis.StoryEngine = { engine, registry };
 
 // generate_interceptor (manifest) -> awaited by ST before the prompt is built (notes §1).
-globalThis.storyEngineInterceptor = async function (_coreChat, _contextSize, _abort, type) {
-    await engine.onGenerate(type);
+// Its first argument is ST's per-generation copy of the chat (script.js:4501-4527): changing a
+// message there changes only the prompt, never the saved chat.
+globalThis.storyEngineInterceptor = async function (coreChat, _contextSize, _abort, type) {
+    await engine.onGenerate(type, coreChat);
 };
 
 let refreshTimer = null;
@@ -50,7 +53,9 @@ async function init() {
     } catch { /* version is only for the copy block */ }
 
     getSettings();
-    createPanel(engine, registry);
+    const display = installDisplay(engine);
+    globalThis.StoryEngine.display = display;
+    createPanel(engine, registry, display);
 
     eventSource.on(eventTypes.CHAT_CHANGED, () => { engine.onChatChanged(); scheduleInject(); });
     // A new swipe is starting: strip our roll set before ST copies it into the new swipe (notes §3).

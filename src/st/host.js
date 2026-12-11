@@ -3,7 +3,7 @@
 
 import { defaultRng } from '../core/util.js';
 
-export const EXTENSION_VERSION = '0.1.0';
+export const EXTENSION_VERSION = '0.2.0';
 export const SETTINGS_KEY = 'story_engine';
 export const PROMPT_KEY = 'story_engine';
 
@@ -14,6 +14,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
     role: 0,       // extension_prompt_roles.SYSTEM (script.js:494-498)
 });
 
+// In-chat display (v0.2.0). Off = the message is drawn exactly as written.
+export const DEFAULT_DISPLAY = Object.freeze({ hudBar: true, castStrip: true, dialogueHover: true });
+
 const ctx = () => globalThis.SillyTavern.getContext();
 
 export function getSettings() {
@@ -22,6 +25,10 @@ export function getSettings() {
     const s = all[SETTINGS_KEY];
     for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
         if (s[k] === undefined) s[k] = v;
+    }
+    if (!s.display || typeof s.display !== 'object') s.display = {};
+    for (const [k, v] of Object.entries(DEFAULT_DISPLAY)) {
+        if (typeof s.display[k] !== 'boolean') s.display[k] = v;
     }
     return s;
 }

@@ -6,8 +6,16 @@ message that caused it, so swipes, edits, deletes and branches keep it right aut
 Before the narrator writes, it adds a few short factual lines to the prompt, under a hard token
 cap.
 
-**Version 0.1.0** is the foundation. What you get:
+**Version 0.2.0** is the foundation plus an in-chat display. What you get:
 
+- **A HUD bar at the top of each reply**, drawn from the HUD line: date and time, location, a
+  weather icon with the weather and temperature, and the season. The sun icon becomes a moon at
+  night.
+- **A cast strip** under the bar: a chip for each known character named in that reply. Hover or
+  tap a chip to see their details.
+- **Dialogue hover.** The narrator tags emotionally significant lines with who is speaking, what
+  they are thinking and what they are feeling. The tag is hidden; hover or tap the line to see
+  it. Older tags are left out of the prompt to save tokens.
 - **The in-world clock.** Your preset has the narrator start each in-scene reply with a HUD
   line. Story Engine reads it (with code, not an AI) and tells the narrator where the clock
   stands before the next reply. Out-of-character replies skip the HUD; the last values carry
@@ -45,9 +53,25 @@ The first line of each in-scene reply, followed by a blank line:
 ```
 
 Five parts separated by `|`: date and time (with ` - ` between them), location, season and
-time of day, weather, temperature in °F. If you hide the HUD with a regex script, tick
-"Alter Chat Display" or "Alter Outgoing Prompt" on it; a regex that edits the saved reply
-hides the HUD from Story Engine too.
+time of day, weather, temperature in °F. Story Engine draws it as the HUD bar, so you don't need
+a regex script to style or hide it. If you keep one anyway, tick only "Alter Chat Display" or
+"Alter Outgoing Prompt" on it; a regex that edits the saved reply hides the HUD from Story Engine.
+
+## Dialogue tags
+
+Right after the closing quote of an emotionally significant NPC line:
+
+```
+"I'm fine." [[Mara | thinks: she is not fine | feels: embarrassed, defensive]]
+```
+
+Speaker first, then a short thought and a short feeling. Ordinary dialogue gets no tag, and your
+own character is never tagged.
+
+## In-chat display switches
+
+The panel's **In-chat display** section has a switch for each part: HUD bar, cast strip and
+dialogue hover. Switched off, messages are drawn exactly as written.
 
 ## Your character
 

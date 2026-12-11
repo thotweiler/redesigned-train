@@ -46,7 +46,7 @@ function section(title, ...body) {
     return el('div', { class: 'se-section' }, el('div', { class: 'se-section-title', text: title }), ...body);
 }
 
-export function createPanel(engine, registry) {
+export function createPanel(engine, registry, display = null) {
     const root = el('div', { class: 'story-engine-settings', id: 'story_engine_panel' });
     const content = el('div', { class: 'inline-drawer-content' });
     root.append(el('div', { class: 'inline-drawer' },
@@ -82,6 +82,25 @@ export function createPanel(engine, registry) {
     };
     capInput.addEventListener('change', saveSettings);
     depthInput.addEventListener('change', saveSettings);
+
+    // --- In-chat display ------------------------------------------------------------------
+    const displaySwitch = (key, label) => {
+        const box = el('input', { type: 'checkbox', id: `story_engine_display_${key}` });
+        box.checked = Boolean(getSettings().display[key]);
+        box.addEventListener('change', () => {
+            getSettings().display[key] = box.checked;
+            globalThis.SillyTavern.getContext().saveSettingsDebounced();
+            display?.rerender();
+        });
+        return el('label', { class: 'se-row' }, box, ` ${label}`);
+    };
+    const displaySection = section('In-chat display',
+        display && display.available === false
+            ? el('div', { class: 'se-dim', text: 'Not available in this SillyTavern version.' })
+            : null,
+        displaySwitch('hudBar', 'HUD bar at the top of each reply'),
+        displaySwitch('castStrip', 'Cast strip: who\'s in the scene (named in the reply, for now)'),
+        displaySwitch('dialogueHover', 'Dialogue hover: hide [[...]] tags and show who\'s speaking, thinking and feeling'));
 
     // --- Edit a trait ---------------------------------------------------------------------
     const fieldInput = el('input', { class: 'text_pole', placeholder: 'trait (e.g. height, outfit)' });
@@ -144,6 +163,7 @@ export function createPanel(engine, registry) {
         section('Settings',
             el('label', { class: 'se-row' }, 'Token cap for everything injected ', capInput),
             el('label', { class: 'se-row' }, 'Injection depth (0 = right after the last message) ', depthInput)),
+        displaySection,
         section('Cast', castBox),
         section('HUD (read from the narrator\'s replies)', hudBox),
         section('Edit a trait',
