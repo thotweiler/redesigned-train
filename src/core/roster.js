@@ -11,7 +11,7 @@
 // Body plan is the field `body_plan`, and body features the field `features`
 // ([{ what, where }]), so the same fixed/changeable/change-event rules apply to them.
 
-import { canOverwrite, fieldRule, formatValue, isSource, normalizeFieldName } from './fields.js';
+import { canOverwrite, fieldRule, formatValue, isSource, normalizeFieldName, parseMeasurement } from './fields.js';
 import { isPlainObject } from './util.js';
 
 export const CHARACTER_VERSION = 1;
@@ -48,6 +48,30 @@ function checkTarget(data, ctx) {
     if (!normalizeFieldName(data.field)) return 'No field was named.';
     if (data.value === undefined || data.value === null || data.value === '') return 'The new value is empty.';
     return null;
+}
+
+/**
+ * A trait that holds a measurement (it has a unit) only takes a measurement. A bare number takes
+ * the trait's own unit ("40" for a height in cm becomes 40 cm); a height in feet and inches needs
+ * a unit, because "6" could mean anything. Anything else is refused with an example.
+ */
+function fitMeasurement(data, ctx, field) {
+    const current = ctx.state.roster.characters[data.char]?.fields[field];
+    if (!current || current.unit === undefined || current.metric === undefined) return { ok: true, data };
+    if (data.unit !== undefined && data.metric !== undefined) return { ok: true, data };
+    const raw = String(data.value ?? '').trim();
+    const label = `${charName(ctx, data.char)}'s ${field.replace(/_/g, ' ')}`;
+    const parsed = parseMeasurement(raw);
+    if (parsed) return { ok: true, data: { ...data, ...parsed } };
+    if (/^-?\d+(?:\.\d+)?$/.test(raw)) {
+        if (current.unit === 'ft-in') {
+            return { ok: false, reason: `${label} is in feet and inches. Add a unit, for example 5'9" or 175 cm.` };
+        }
+        const withUnit = parseMeasurement(`${raw} ${current.unit}`);
+        if (withUnit) return { ok: true, data: { ...data, ...withUnit } };
+    }
+    const example = current.unit === 'ft-in' ? '5\'9"' : `${current.value} ${current.unit}`;
+    return { ok: false, reason: `${label} is a measurement (${formatValue(current)}). Give a number with a unit, for example ${example}.` };
 }
 
 export const rosterModule = {
@@ -99,7 +123,9 @@ export const rosterModule = {
                 if (!canOverwrite(current, src, rule)) {
                     return { ok: false, reason: `The dice can't replace ${charName(ctx, data.char)}'s ${field.replace(/_/g, ' ')}: it was already set by ${current.src === 'you' ? 'you' : 'the story'}.` };
                 }
-                return { ok: true, data: { ...data, field, src } };
+                const m = fitMeasurement(data, ctx, field);
+                if (!m.ok) return m;
+                return { ok: true, data: { ...m.data, field, src } };
             },
             apply(slice, data, ctx) {
                 slice.characters[data.char].fields[data.field] = fieldEntry(data, data.src, ctx.turn);
@@ -128,7 +154,9 @@ export const rosterModule = {
                 if (!canOverwrite(current, 'story', rule)) {
                     return { ok: false, reason: `The story can't replace ${charName(ctx, data.char)}'s ${field.replace(/_/g, ' ')}: you set it.` };
                 }
-                return { ok: true, data: { ...data, field } };
+                const m = fitMeasurement(data, ctx, field);
+                if (!m.ok) return m;
+                return { ok: true, data: { ...m.data, field } };
             },
             apply(slice, data, ctx) {
                 slice.characters[data.char].fields[data.field] = fieldEntry(data, 'story', ctx.turn);
@@ -157,7 +185,9 @@ export const rosterModule = {
                 if (!rule.event) {
                     return { ok: false, reason: `This setting doesn't allow ${field.replace(/_/g, ' ')} to change in the story. Only you can change it.` };
                 }
-                return { ok: true, data: { ...data, field, cause: data.cause.trim() } };
+                const m = fitMeasurement(data, ctx, field);
+                if (!m.ok) return m;
+                return { ok: true, data: { ...m.data, field, cause: data.cause.trim() } };
             },
             apply(slice, data, ctx) {
                 const prev = slice.characters[data.char].fields[data.field];

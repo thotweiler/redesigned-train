@@ -6,7 +6,7 @@ message that caused it, so swipes, edits, deletes and branches keep it right aut
 Before the narrator writes, it adds a few short factual lines to the prompt, under a hard token
 cap.
 
-**Version 0.2.1** is the foundation plus an in-chat display. What you get:
+**Version 0.2.2** is the foundation plus an in-chat display. What you get:
 
 - **A HUD bar at the top of each reply**, drawn from the HUD line: date and time, location, a
   weather icon with the weather and temperature, and the season. The sun icon becomes a moon at
