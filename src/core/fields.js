@@ -112,6 +112,12 @@ export function formatValue(field) {
     if (Array.isArray(v)) {
         return v.map(x => (x && typeof x === 'object' && 'what' in x) ? `${x.what} (${x.where})` : String(x)).join(', ');
     }
+    if (v && typeof v === 'object') {
+        // A body variation: each measurement's own difference from its body plan's usual size.
+        const parts = Object.entries(v).filter(([, x]) => typeof x === 'number' && Number.isFinite(x))
+            .map(([k, x]) => `${k.replace(/_/g, ' ')} ${x >= 0 ? '+' : '−'}${Math.abs(Math.round(x * 1000) / 10)}%`);
+        return parts.length ? parts.join(', ') : 'none';
+    }
     if (field.unit && field.unit !== 'ft-in') return `${v} ${field.unit}`;
     return String(v);
 }

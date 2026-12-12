@@ -118,22 +118,53 @@ export function hudBarHtml(hud) {
         + '</div>';
 }
 
-function wordRe(term) {
+function wordRe(term, flags = 'i') {
     const esc = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`(^|[^\\p{L}\\p{N}])${esc}(?=$|[^\\p{L}\\p{N}])`, 'iu');
+    return new RegExp(`(^|[^\\p{L}\\p{N}])${esc}(?=$|[^\\p{L}\\p{N}])`, `${flags}u`);
+}
+
+// Words that open a name but don't identify anyone on their own ("Coach Bell", "Dean Harlow").
+const TITLES = new Set(['coach', 'dean', 'doctor', 'dr', 'professor', 'prof', 'mr', 'mrs', 'ms', 'miss', 'mx',
+    'sir', 'madam', 'madame', 'lady', 'lord', 'officer', 'captain', 'nurse', 'aunt', 'uncle', 'grandma', 'grandpa',
+    'chef', 'librarian', 'father', 'mother', 'sister', 'brother', 'king', 'queen', 'prince', 'princess', 'saint',
+    'general', 'sergeant', 'sgt', 'detective', 'agent', 'judge', 'mayor', 'reverend', 'rev', 'pastor', 'chief',
+    'master', 'mistress', 'the', 'of', 'and', 'von', 'van', 'de', 'la', 'le', 'el']);
+
+function namePartsOf(name) {
+    return String(name ?? '').split(/[\s"]+/).map(w => w.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, ''))
+        .filter(w => w.length >= 3 && !TITLES.has(w.toLowerCase()));
 }
 
 /**
- * Characters named in a text (by name or alias, whole words, any case), in order of first
- * mention. This is "who's in the scene" until the per-turn reading (Phase 3) supplies presence.
+ * Characters named in a text, in order of first mention. This is "who's in the scene" until the
+ * per-turn reading (Phase 3) supplies presence. A character counts as named by:
+ * - its full name or an alias: whole words, any case;
+ * - a part of a name of two or more words (a first or last name, "Ansel" for "Ansel Whitcombe"),
+ *   spelled with the same capitals, when no other known character shares that part. Titles such as
+ *   "Coach" or "Dean" never count alone. Narrators mostly use first names after an introduction.
  */
 export function namedIn(text, characters) {
+    const t = String(text ?? '');
+    const list = characters ?? [];
+    const partCount = new Map();
+    const partsBy = new Map();
+    for (const c of list) {
+        const words = String(c.name ?? '').trim().split(/\s+/);
+        const parts = words.length >= 2 ? [...new Set(namePartsOf(c.name))] : [];
+        partsBy.set(c, parts);
+        for (const p of parts) partCount.set(p.toLowerCase(), (partCount.get(p.toLowerCase()) ?? 0) + 1);
+    }
     const found = [];
-    for (const c of characters ?? []) {
+    for (const c of list) {
         let first = Infinity;
         for (const term of [c.name, ...(c.aliases ?? [])]) {
             if (!term || String(term).trim().length < 2) continue;
-            const m = String(text ?? '').match(wordRe(String(term).trim()));
+            const m = t.match(wordRe(String(term).trim()));
+            if (m) first = Math.min(first, m.index + m[1].length);
+        }
+        for (const p of partsBy.get(c)) {
+            if (partCount.get(p.toLowerCase()) !== 1) continue;
+            const m = t.match(wordRe(p, ''));
             if (m) first = Math.min(first, m.index + m[1].length);
         }
         if (first !== Infinity) found.push({ c, first });
