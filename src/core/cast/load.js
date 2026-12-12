@@ -773,6 +773,7 @@ function readRequests(raw, cast, add) {
             const count = Array.isArray(d.count) && d.count.length === 2 && d.count.every(Number.isInteger) && d.count[0] >= 1 && d.count[0] <= d.count[1]
                 ? d.count : (Number.isInteger(d.count) && d.count >= 1 ? [d.count, d.count] : null);
             if (!count) add('error', where, '"count" should be a number like 2, or [lowest, highest] like [1, 3].');
+            if (d.fromYou !== undefined && (!Array.isArray(d.fromYou) || !d.fromYou.every(x => typeof x === 'string'))) add('error', where, '"fromYou" should be a list of traits, like ["dorm", "room"].');
             const specifics = {};
             if (d.specifics !== undefined) {
                 if (!isPlainObject(d.specifics)) add('error', where, '"specifics" should be an object of trait values.');
@@ -783,6 +784,9 @@ function readRequests(raw, cast, add) {
                 kind: typeof d.kind === 'string' ? d.kind : null,
                 count: count ?? [1, 1],
                 shared: Array.isArray(d.shared) ? d.shared.map(normalizeFieldName) : [],
+                // Traits the members take from your persona when its block has them (your roommates
+                // live in your room). Without them, the trait is rolled (or shared) as usual.
+                fromYou: Array.isArray(d.fromYou) ? d.fromYou.map(normalizeFieldName) : [],
                 specifics,
             };
         }
@@ -1014,7 +1018,7 @@ function crossCheck(cast, add) {
     }
     for (const g of Object.values(req.groups)) {
         if (!g.kind || !cast.kinds[g.kind]) add('error', `group "${g.id}"`, `"kind" must name one of the cast's kinds (${Object.keys(cast.kinds).join(', ')}).`);
-        for (const t of [...g.shared, ...Object.keys(g.specifics)]) if (!cast.traits[t]) add('error', `group "${g.id}"`, `"${t.replace(/_/g, ' ')}" isn't a trait.`);
+        for (const t of [...g.shared, ...g.fromYou, ...Object.keys(g.specifics)]) if (!cast.traits[t]) add('error', `group "${g.id}"`, `"${t.replace(/_/g, ' ')}" isn't a trait.`);
     }
 }
 

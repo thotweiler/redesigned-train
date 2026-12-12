@@ -40,7 +40,7 @@ export function requestMenu(cast) {
         traits,
         sizes: sizeBounds,
         aliases: Object.keys(cast.requests.aliases),
-        groups: Object.values(cast.requests.groups).map(g => ({ id: g.id, kind: g.kind, count: g.count, shared: g.shared })),
+        groups: Object.values(cast.requests.groups).map(g => ({ id: g.id, kind: g.kind, count: g.count, shared: g.shared, fromYou: g.fromYou ?? [] })),
         maxPerRequest: cast.requests.maxPerRequest,
     };
 }
@@ -55,7 +55,7 @@ export function requestMenu(cast) {
  */
 export function checkRequest(cast, req) {
     const problems = [];
-    const out = { kind: null, count: 1, group: null, shared: [], specifics: {}, bounds: {} };
+    const out = { kind: null, count: 1, group: null, shared: [], fromYou: [], specifics: {}, bounds: {} };
     if (!isPlainObject(req)) return { ok: false, request: null, problems: ['The request is empty.'] };
 
     if (req.group) {
@@ -65,6 +65,7 @@ export function checkRequest(cast, req) {
             out.group = g.id;
             out.kind = g.kind;
             out.shared = g.shared;
+            out.fromYou = g.fromYou ?? [];
             out.count = clampCount(req.count ?? g.count[0], g.count[0], g.count[1]);
             Object.assign(out.specifics, g.specifics);
         }

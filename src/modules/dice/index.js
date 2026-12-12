@@ -12,7 +12,7 @@
 
 import { formatValue } from '../../core/fields.js';
 import { isPlainObject, makeId } from '../../core/util.js';
-import { findModifier } from '../../core/cast/load.js';
+import { findModifier, valuesForTraitDisplay } from '../../core/cast/load.js';
 import { rollCharacter } from '../../core/cast/roll.js';
 import { checkRequest, requestMenu } from './requests.js';
 
@@ -80,7 +80,10 @@ export const diceModule = {
             // modules (relationships) can link them.
             if (item.group) for (const ch of created) ch.data.origin = { how: 'requested', group: item.group, groupMates: ids.filter(x => x !== ch.data.id) };
             changes.push(...created);
-            requests.push({ type: 'roll', data: { chars: ids, kind: item.kind, bounds: item.bounds ?? {}, shared: item.shared ?? [] } });
+            // A group that is yours (roommates) takes your dorm and room, unless the request names one of
+            // them: roommates in another dorm are someone else's.
+            const fromYou = (item.fromYou ?? []).some(t => item.specifics?.[t] !== undefined) ? [] : (item.fromYou ?? []);
+            requests.push({ type: 'roll', data: { chars: ids, kind: item.kind, bounds: item.bounds ?? {}, shared: item.shared ?? [], fromYou } });
         }
         return { changes, requests };
     },
@@ -91,11 +94,14 @@ export const diceModule = {
         const out = [];
         const d = request.data;
         let first = null;
+        const yours = fromYourPersona(ctx, d.fromYou);
         for (const id of d.chars ?? []) {
             const c = ctx.state.roster.characters[id];
             if (!c) continue;
             const extra = {};
             if (first && d.shared?.length) for (const t of d.shared) if (first.values[t]) extra[t] = { ...first.values[t], src: 'story' };
+            // Your persona's values (your dorm and room) beat the group's shared roll.
+            for (const [t, e] of Object.entries(yours)) if (!c.fields[t] || c.fields[t].src === 'roll') extra[t] = e;
             const res = rollFor(ctx, c, d.kind, d.bounds, extra, out, { promoted: Boolean(d.promoted) });
             if (!first) first = res;
             out.push(...res.changes);
@@ -125,6 +131,26 @@ export const diceModule = {
         return lines;
     },
 };
+
+/**
+ * The traits a group takes from your persona (fromYou), where your persona block has them.
+ * Choice values take the cast's spelling when they match one of its values.
+ */
+function fromYourPersona(ctx, traits) {
+    const out = {};
+    if (!traits?.length) return out;
+    const me = Object.values(ctx.state.roster.characters).find(c => c.tier === 'persona');
+    for (const t of traits) {
+        const f = me?.fields?.[t];
+        if (!f || f.value === undefined || f.value === null || f.value === '') continue;
+        let value = f.value;
+        if (ctx.cast.traits[t]?.type === 'choice' && typeof value === 'string') {
+            value = valuesForTraitDisplay(ctx.cast, t).find(x => x.toLowerCase() === value.trim().toLowerCase()) ?? value.trim();
+        }
+        out[t] = { value, unit: f.unit, metric: f.metric, metricUnit: f.metricUnit, src: 'you' };
+    }
+    return out;
+}
 
 /** The cast reference a new or re-rolled character gets. */
 export function castRefFor(cast, hash, kind) {
@@ -180,11 +206,12 @@ export function rollFor(ctx, c, kindId, bounds = {}, extraFixed = {}, earlier = 
         changes.push({ module: 'roster', type: 'field.add', data: { char: c.id, field: k, value: e.value, joiner: cast.traits[k]?.joiner ?? '; ' } });
     }
     // Values shared with the first member of a group (roommates share a year, a dorm and a room) are this
-    // character's too. They came from the dice, so a swipe rolls them again.
+    // character's too. They came from the dice, so a swipe rolls them again. Values taken from your
+    // persona (src "you") stay yours: a re-roll keeps them.
     for (const [k, e] of Object.entries(extraFixed)) {
         if (c.fields[k] || res.values[k] || res.appended[k]) continue;
-        const { src: _src, ...entry } = e;
-        changes.push({ module: 'roster', type: 'field.set', data: { char: c.id, field: k, ...entry, src: 'roll' } });
+        const { src, ...entry } = e;
+        changes.push({ module: 'roster', type: 'field.set', data: { char: c.id, field: k, ...entry, src: src === 'you' ? 'you' : 'roll' } });
     }
     changes.push({
         module: 'roster',
