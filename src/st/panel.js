@@ -211,48 +211,70 @@ export function createPanel(engine, registry, display = null) {
     const askPreview = el('div', { class: 'se-preview' });
     const queueBox = el('div', { class: 'se-queue' });
     let askInputs = [];   // [{ key, input, kind: 'value'|'min'|'max' }]
-    let askMenuFor = null;
+    // What the Ask form was last built for. It is set only after a build succeeds, so a failed or
+    // missing build is tried again on the next update instead of leaving an empty dropdown.
+    let askMenuFor;
+    const askNote = (text, cls = 'se-dim') => {
+        askKind.replaceChildren();
+        askGroup.replaceChildren();
+        askTraits.replaceChildren(el('div', { class: cls, text }));
+    };
     const buildAskForm = () => {
-        const cast = engine.chatCast?.cast;
+        const cc = engine.chatCast;
+        const cast = cc?.cast;
         const dice = registry.get('dice');
-        const key = cast ? `${engine.chatCast.hash}` : null;
-        if (askMenuFor === key) return;
-        askMenuFor = key;
+        const key = cast && dice ? `cast:${cc.hash}` : `none:${cc?.id ?? ''}:${cc?.refused ?? ''}:${Boolean(dice)}`;
+        if (askMenuFor === key && (!cast || askKind.options.length)) return;
+        askMenuFor = undefined;
         askInputs = [];
-        if (!cast || !dice) {
-            askKind.replaceChildren();
-            askGroup.replaceChildren();
-            askTraits.replaceChildren(el('div', { class: 'se-dim', text: 'Choose a cast for this chat to ask for characters.' }));
+        if (!dice) {
+            askNote('The dice module isn\'t installed, so there is nothing to ask for.');
+            askMenuFor = key;
             return;
         }
-        const menu = dice.requestMenu(cast);
-        askKind.replaceChildren(...menu.kinds.map(k => el('option', { value: k.id, text: k.name })));
-        askGroup.replaceChildren(el('option', { value: '', text: 'no group' }), ...menu.groups.map(g => el('option', { value: g.id, text: `${g.id} (${g.count[0]}-${g.count[1]})` })));
-        askWords.placeholder = menu.aliases.length ? `shortcut words (optional, e.g. ${menu.aliases.slice(0, 3).join(', ')})` : 'shortcut words (none in this cast)';
-        askCount.max = String(menu.maxPerRequest);
-        const rows = [];
-        for (const t of menu.traits) {
-            if (t.bounds && (t.type === 'measure' || t.type === 'number')) {
-                const lo = el('input', { class: 'text_pole se-narrow', placeholder: `min ${t.unit ?? ''}`.trim() });
-                const hi = el('input', { class: 'text_pole se-narrow', placeholder: `max ${t.unit ?? ''}`.trim() });
-                const exact = el('input', { class: 'text_pole se-narrow', placeholder: `exact${t.unit ? ` (${t.unit})` : ''}` });
-                askInputs.push({ key: t.key, input: exact, kind: 'value' }, { key: t.key, input: lo, kind: 'min' }, { key: t.key, input: hi, kind: 'max' });
-                rows.push(el('div', { class: 'se-row se-ask-row' }, el('span', { class: 'se-ask-label', text: t.label }), exact, lo, hi));
-                continue;
+        if (!cast) {
+            askNote(cc?.refused
+                ? `This chat's cast can't be used, so there is nothing to ask for yet: ${cc.refused}`
+                : 'This chat has no cast yet, so there is nothing to ask for. Under Cast file, choose a cast and click "Use in this chat".');
+            askMenuFor = key;
+            return;
+        }
+        try {
+            const menu = dice.requestMenu(cast);
+            askKind.replaceChildren(...menu.kinds.map(k => el('option', { value: k.id, text: k.name })));
+            askGroup.replaceChildren(el('option', { value: '', text: 'no group' }), ...menu.groups.map(g => el('option', { value: g.id, text: `${g.id} (${g.count[0]}-${g.count[1]})` })));
+            askWords.placeholder = menu.aliases.length ? `shortcut words (optional, e.g. ${menu.aliases.slice(0, 3).join(', ')})` : 'shortcut words (none in this cast)';
+            askCount.max = String(menu.maxPerRequest);
+            const rows = [];
+            for (const t of menu.traits) {
+                if (t.bounds && (t.type === 'measure' || t.type === 'number')) {
+                    const lo = el('input', { class: 'text_pole se-narrow', placeholder: `min ${t.unit ?? ''}`.trim() });
+                    const hi = el('input', { class: 'text_pole se-narrow', placeholder: `max ${t.unit ?? ''}`.trim() });
+                    const exact = el('input', { class: 'text_pole se-narrow', placeholder: `exact${t.unit ? ` (${t.unit})` : ''}` });
+                    askInputs.push({ key: t.key, input: exact, kind: 'value' }, { key: t.key, input: lo, kind: 'min' }, { key: t.key, input: hi, kind: 'max' });
+                    rows.push(el('div', { class: 'se-row se-ask-row' }, el('span', { class: 'se-ask-label', text: t.label }), exact, lo, hi));
+                    continue;
+                }
+                const listId = `story_engine_dl_${t.key}`;
+                const input = el('input', { class: 'text_pole', list: t.values?.length ? listId : null, placeholder: t.request === 'append' ? 'added to what the dice roll' : 'any' });
+                askInputs.push({ key: t.key, input, kind: 'value' });
+                rows.push(el('div', { class: 'se-row se-ask-row' }, el('span', { class: 'se-ask-label', text: t.label }), input,
+                    t.values?.length ? el('datalist', { id: listId }, ...t.values.slice(0, 3000).map(v => el('option', { value: v }))) : null));
             }
-            const listId = `story_engine_dl_${t.key}`;
-            const input = el('input', { class: 'text_pole', list: t.values?.length ? listId : null, placeholder: t.request === 'append' ? 'added to what the dice roll' : 'any' });
-            askInputs.push({ key: t.key, input, kind: 'value' });
-            rows.push(el('div', { class: 'se-row se-ask-row' }, el('span', { class: 'se-ask-label', text: t.label }), input,
-                t.values?.length ? el('datalist', { id: listId }, ...t.values.slice(0, 3000).map(v => el('option', { value: v }))) : null));
+            for (const sz of menu.sizes) {
+                const lo = el('input', { class: 'text_pole se-narrow', placeholder: 'min (cm or ft)' });
+                const hi = el('input', { class: 'text_pole se-narrow', placeholder: 'max (cm or ft)' });
+                askInputs.push({ key: sz.key, input: lo, kind: 'min' }, { key: sz.key, input: hi, kind: 'max' });
+                rows.push(el('div', { class: 'se-row se-ask-row' }, el('span', { class: 'se-ask-label', text: sz.key.replace(/_/g, ' ') }), lo, hi));
+            }
+            askTraits.replaceChildren(...rows);
+            if (askKind.options.length) askMenuFor = key;
+            else askNote(`${cc.name} defines no kinds of character, so there is nothing to ask for.`, 'se-warn');
+        } catch (e) {
+            console.error('[Story Engine] could not build the Ask form', e);
+            askInputs = [];
+            askNote(`The Ask form couldn't be built from ${cc.name}: ${e?.message ?? e}. Please report this with Copy state + log.`, 'se-warn');
         }
-        for (const sz of menu.sizes) {
-            const lo = el('input', { class: 'text_pole se-narrow', placeholder: 'min (cm or ft)' });
-            const hi = el('input', { class: 'text_pole se-narrow', placeholder: 'max (cm or ft)' });
-            askInputs.push({ key: sz.key, input: lo, kind: 'min' }, { key: sz.key, input: hi, kind: 'max' });
-            rows.push(el('div', { class: 'se-row se-ask-row' }, el('span', { class: 'se-ask-label', text: sz.key.replace(/_/g, ' ') }), lo, hi));
-        }
-        askTraits.replaceChildren(...rows);
     };
     const readAsk = () => {
         const specifics = {};
