@@ -3,7 +3,7 @@
 
 import { defaultRng } from '../core/util.js';
 
-export const EXTENSION_VERSION = '0.3.1';
+export const EXTENSION_VERSION = '0.3.2';
 export const SETTINGS_KEY = 'story_engine';
 export const PROMPT_KEY = 'story_engine';
 
@@ -15,7 +15,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
 });
 
 // In-chat display (v0.2.0). Off = the message is drawn exactly as written.
-export const DEFAULT_DISPLAY = Object.freeze({ hudBar: true, castStrip: true, dialogueHover: true });
+// The character strip was called the cast strip until v0.3.2 (a cast is a generator, never a list of
+// characters); its old setting is carried over once.
+export const DEFAULT_DISPLAY = Object.freeze({ hudBar: true, characterStrip: true, dialogueHover: true });
 
 const ctx = () => globalThis.SillyTavern.getContext();
 
@@ -29,6 +31,10 @@ export function getSettings() {
     if (!s.casts || typeof s.casts !== 'object') s.casts = {};          // cast index (files are user files)
     if (!s.cardCasts || typeof s.cardCasts !== 'object') s.cardCasts = {};  // card or group -> default cast id
     if (!s.display || typeof s.display !== 'object') s.display = {};
+    if ('castStrip' in s.display) {
+        if (typeof s.display.characterStrip !== 'boolean' && typeof s.display.castStrip === 'boolean') s.display.characterStrip = s.display.castStrip;
+        delete s.display.castStrip;
+    }
     for (const [k, v] of Object.entries(DEFAULT_DISPLAY)) {
         if (typeof s.display[k] !== 'boolean') s.display[k] = v;
     }

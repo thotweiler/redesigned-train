@@ -1,4 +1,4 @@
-// In-chat display (v0.2.0): HUD bar, cast strip, dialogue hover. Pure string work, no DOM and
+// In-chat display (v0.2.0): HUD bar, character strip, dialogue hover. Pure string work, no DOM and
 // no SillyTavern imports, so it runs in plain Node. src/st/display.js plugs it into
 // SillyTavern's message formatter (getContext().messageFormatter, notes §15).
 //
@@ -174,7 +174,7 @@ export function namedIn(text, characters) {
 
 const TIER_LABEL = { rolled: 'rolled', extra: 'extra', 'hand-written': 'hand-written', persona: 'you' };
 
-export function castStripHtml(characters, { maxTraits = 6 } = {}) {
+export function characterStripHtml(characters, { maxTraits = 6 } = {}) {
     if (!characters.length) return '';
     const e = escapeHtml;
     const chips = characters.map((c) => {
@@ -182,7 +182,7 @@ export function castStripHtml(characters, { maxTraits = 6 } = {}) {
             .map(([k, f]) => `<span class="se-card-line">${e(k.replace(/_/g, ' '))}: ${e(formatValue(f))}</span>`).join('');
         return `<span class="se-chip" tabindex="0">${e(c.name)}<span class="se-card"><b>${e(c.name)}</b> <span class="se-card-dim">${e(TIER_LABEL[c.tier] ?? c.tier ?? '')}</span>${traits || '<span class="se-card-line se-card-dim">no traits yet</span>'}</span></span>`;
     }).join('');
-    return `<div class="se-caststrip">${chips}</div>`;
+    return `<div class="se-charstrip">${chips}</div>`;
 }
 
 export function dialogueCardHtml(tag) {
@@ -225,7 +225,7 @@ const DLG_LONE = /\s?SEMARKD(\d+)X/g;
  * truth). Only a message with no reading yet (a reply still streaming, or one just edited)
  * is read here, with the same format definition.
  *
- * @param {{ getSettings: () => { hudBar: boolean, castStrip: boolean, dialogueHover: boolean },
+ * @param {{ getSettings: () => { hudBar: boolean, characterStrip: boolean, dialogueHover: boolean },
  *           getCharacters: () => object[],
  *           getReading?: (messageId: number) => object|null|undefined }} deps
  *   getCharacters: characters other than the player's; getReading: the stored HUD reading
@@ -245,7 +245,7 @@ export function createDisplayFormatter({ getSettings, getCharacters, getReading 
         if (typeof mes !== 'string' || !isNarrator(ctx)) return mes;
         const s = getSettings();
         let out = mes;
-        if (s.hudBar || s.castStrip) {
+        if (s.hudBar || s.characterStrip) {
             const lines = out.split(/\r?\n/);
             const first = lines.findIndex(l => l.trim() !== '');
             const mid = Number(ctx?.messageId);
@@ -281,7 +281,7 @@ export function createDisplayFormatter({ getSettings, getCharacters, getReading 
             stash.delete(Number(id));
             if (!v) return '';
             const bar = s.hudBar ? hudBarHtml(v.hud) : '';
-            const strip = s.castStrip ? castStripHtml(namedIn(v.text, getCharacters())) : '';
+            const strip = s.characterStrip ? characterStripHtml(namedIn(v.text, getCharacters())) : '';
             return bar + strip;
         });
         out = out.replace(DLG_AFTER_Q, (_m, q, id) => {

@@ -9,8 +9,9 @@ cap.
 **Version 0.3.0** adds casts and a dice roller to the foundation and the in-chat display. What
 you get:
 
-- **Casts and the dice.** A cast file describes a setting's characters: species, body plans,
-  traits, word lists, variants and named NPCs. Import one in the panel's **Cast file** section
+- **Casts and the dice.** A cast file is a setting's character generator: species, body plans,
+  traits, word lists, variants and what you can ask for. It holds no characters; characters are
+  what rolling it makes, kept per chat. Import one in the panel's **Cast file** section
   and use it in a chat. Ask for characters under **Ask for characters** (a kind, how many, and
   anything you want fixed, such as a breed, a year or a height limit). They are rolled when you
   send your next message, offline and at no token cost, and the narrator gets a short arrival
@@ -26,8 +27,8 @@ you get:
 - **A HUD bar at the top of each reply**, drawn from the HUD line: date and time, location, a
   weather icon with the weather and temperature, and the season. The sun icon becomes a moon at
   night.
-- **A cast strip** under the bar: a chip for each known character named in that reply. Hover or
-  tap a chip to see their details.
+- **A character strip** under the bar: a chip for each known character named in that reply.
+  Hover or tap a chip to see their details.
 - **Dialogue hover.** The narrator tags emotionally significant lines with who is speaking, what
   they are thinking and what they are feeling. The tag is hidden; hover or tap the line to see
   it. Older tags are left out of the prompt to save tokens.
@@ -86,7 +87,7 @@ own character is never tagged.
 
 ## In-chat display switches
 
-The panel's **In-chat display** section has a switch for each part: HUD bar, cast strip and
+The panel's **In-chat display** section has a switch for each part: HUD bar, character strip and
 dialogue hover. Switched off, messages are drawn exactly as written.
 
 ## Your character
@@ -107,7 +108,9 @@ rest of your sizes follow from what you wrote (give a weight, or a height, or bo
 
 ## Hand-written NPCs
 
-Paste blocks like this into the panel's **Hand-written NPCs** box and click **Add NPCs**:
+Paste blocks like this into the panel's **Hand-written NPCs** box and click **Add NPCs**, or keep
+them in a characters file (a `.txt` of these blocks, such as a setting's named NPCs) and click
+**Load a characters file**:
 
 ```
 [story-engine npc]
@@ -121,7 +124,9 @@ outfit: charcoal suit
 
 ## Cast files
 
-A cast is a JSON file with `"storyEngineCast": 1` at the top (cast format 1). Story Engine checks
+A cast is a generator definition, not a list of characters: a JSON file with
+`"storyEngineCast": 2` at the top (cast format 2). Named NPCs go in a characters file, never in the
+cast. Story Engine checks
 it when you import it and refuses a cast with a different format number, or with errors, with a
 message saying what to fix. Imported casts are kept in SillyTavern's user files folder
 (`data/<user>/user/files/`, named `story-engine-cast-…json`); the panel's **Remove** button

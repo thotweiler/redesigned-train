@@ -77,7 +77,7 @@ export function npcBlocksToChanges(text, rng, existingNames = []) {
             continue;
         }
         if (taken.has(b.data.name.toLowerCase())) {
-            notes.push({ level: 'warn', text: `${b.data.name} is already in the cast list; skipped.` });
+            notes.push({ level: 'warn', text: `${b.data.name} is already in this chat; skipped.` });
             continue;
         }
         taken.add(b.data.name.toLowerCase());

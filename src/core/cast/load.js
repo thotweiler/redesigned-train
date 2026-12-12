@@ -9,7 +9,8 @@ import { compileExpr } from './expr.js';
 import { parseTemplate, templateRefs } from './template.js';
 import { RESERVED_CAST_KEYS } from '../reserved.js';
 
-export const CAST_FORMAT = 1;
+// 2 (v0.3.2): a cast holds no characters; hand-written characters are a characters file.
+export const CAST_FORMAT = 2;
 
 export const TRAIT_TYPES = new Set(['choice', 'measure', 'number', 'text', 'list', 'features', 'name', 'modifiers']);
 export const RULES = new Set(['fixed', 'changeable', 'event']);
@@ -19,7 +20,9 @@ const STEP_KEYS = new Set(['trait', 'when', 'chance', 'from', 'value', 'range', 
 const AFTER_KEYS = new Set(['trait', 'when', 'chance', 'add', 'pick', 'set', 'shift', 'note']);
 const COMPARE_OPS = new Set(['<', '<=', '>', '>=', '=', '!=']);
 const POSTURES = ['standing', 'sitting', 'lying'];
-const TOP_KEYS = new Set(['storyEngineCast', 'id', 'name', 'edition', 'units', 'traits', 'lists', 'templates', 'bodyPlans', 'modifiers', 'kinds', 'requests', 'npcs', 'note', ...Object.keys(RESERVED_CAST_KEYS.top)]);
+// Top-level sections that would hold characters. A cast never does: they are refused.
+const CHARACTER_KEYS = new Set(['npcs', 'characters', 'roster', 'people', 'cast']);
+const TOP_KEYS = new Set(['storyEngineCast', 'id', 'name', 'edition', 'units', 'traits', 'lists', 'templates', 'bodyPlans', 'modifiers', 'kinds', 'requests', 'note', ...Object.keys(RESERVED_CAST_KEYS.top)]);
 const BODY_PLAN_KEYS = new Set(['name', 'from', 'density', 'exponent', 'dimensions', 'height', 'limits', 'postures', 'capabilities', 'movement', 'locations', 'note', ...Object.keys(RESERVED_CAST_KEYS.bodyPlan)]);
 // Traits every cast has, whether it lists them or not.
 const BUILT_IN = {
@@ -42,7 +45,9 @@ export function loadCast(input) {
         try {
             raw = JSON.parse(input);
         } catch (e) {
-            const msg = jsonErrorText(input, e);
+            const msg = /\[story-engine( npc)?\]/i.test(input)
+                ? 'This file holds [story-engine] blocks (a characters file or a persona), not a cast. A cast is a generator and holds no characters: load characters files under Hand-written NPCs.'
+                : jsonErrorText(input, e);
             return { ok: false, cast: null, problems: [{ level: 'error', where: 'file', text: msg }], refused: msg };
         }
     }
@@ -53,7 +58,15 @@ export function loadCast(input) {
     const fmt = formatCheck(raw);
     if (fmt) return { ok: false, cast: null, problems: [{ level: 'error', where: 'storyEngineCast', text: fmt }], refused: fmt };
 
+    // A cast is a generator: it defines how characters are rolled and holds no characters.
     for (const k of Object.keys(raw)) {
+        if (!CHARACTER_KEYS.has(k)) continue;
+        const n = Array.isArray(raw[k]) ? raw[k].length : isPlainObject(raw[k]) ? Object.keys(raw[k]).length : 0;
+        const move = n ? `Move the ${n === 1 ? 'character' : `${n} characters`} in "${k}" to a characters file of [story-engine npc] blocks (author's guide §3), and delete "${k}" from the cast.` : `Delete "${k}" from the cast.`;
+        add('error', k, `A cast is a generator: it defines how characters are rolled and holds no characters. ${move}`);
+    }
+    for (const k of Object.keys(raw)) {
+        if (CHARACTER_KEYS.has(k)) continue;
         if (!TOP_KEYS.has(k)) add('warn', k, `"${k}" isn't part of cast format ${CAST_FORMAT}, so it is ignored. Check the spelling against the author's guide.`);
     }
     const cast = {
@@ -69,7 +82,6 @@ export function loadCast(input) {
         modifiers: {},
         kinds: {},
         requests: { vocabulary: [], aliases: {}, bounds: {}, groups: {}, maxPerRequest: 8 },
-        npcs: [],
         fronts: raw.fronts ?? null,
         // Sections kept as they are for modules that arrive later (src/core/reserved.js).
         reserved: {},
@@ -103,7 +115,6 @@ export function loadCast(input) {
     readModifiers(raw.modifiers, cast, add);
     readKinds(raw.kinds, cast, add);
     readRequests(raw.requests, cast, add);
-    readNpcs(raw.npcs, cast, add);
     for (const [key, who] of Object.entries(RESERVED_CAST_KEYS.top)) {
         if (raw[key] === undefined || raw[key] === null) continue;
         cast.reserved[key] = raw[key];
@@ -782,35 +793,6 @@ function readRequests(raw, cast, add) {
     }
 }
 
-// ---- NPCs ----------------------------------------------------------------------------------
-
-function readNpcs(raw, cast, add) {
-    if (raw === undefined) return;
-    if (!Array.isArray(raw)) { add('error', 'npcs', '"npcs" should be a list of NPCs.'); return; }
-    raw.forEach((n, i) => {
-        const where = `NPC ${i + 1}${isPlainObject(n) && n.name ? ` (${n.name})` : ''}`;
-        if (typeof n === 'string') cast.npcs.push({ where, text: n });
-        else if (isPlainObject(n)) cast.npcs.push({ where, text: npcObjectToBlock(n) });
-        else add('error', where, 'An NPC should be an object like { "name": "...", "body plan": "human" } or a [story-engine npc] block.');
-    });
-}
-
-/** Turn an NPC object into block text, so objects and blocks are read by the same parser. */
-export function npcObjectToBlock(n) {
-    const lines = ['[story-engine npc]', 'format: 1'];
-    for (const [k, v] of Object.entries(n)) {
-        if (k === 'format' || k === 'note') continue;
-        let val = v;
-        if (k === 'aliases' && Array.isArray(v)) val = v.join(', ');
-        else if (k === 'features' && Array.isArray(v)) val = v.map(f => (isPlainObject(f) ? `${f.what}, ${f.where}` : String(f))).join('; ');
-        else if (Array.isArray(v)) val = v.join(', ');
-        else if (isPlainObject(v)) continue;
-        lines.push(`${k}: ${String(val).replace(/\r?\n/g, ' ')}`);
-    }
-    lines.push('[/story-engine]');
-    return lines.join('\n');
-}
-
 // ---- Cross-references ----------------------------------------------------------------------
 
 function crossCheck(cast, add) {
@@ -1316,7 +1298,6 @@ export function countCast(cast) {
         templates: Object.keys(cast.templates).length,
         bodyPlans: Object.keys(cast.bodyPlans).length,
         kinds: Object.keys(cast.kinds).length,
-        npcs: cast.npcs.length,
         aliases: Object.keys(cast.requests.aliases).length,
         groups: Object.keys(cast.requests.groups).length,
         afterRules: Object.values(cast.kinds).reduce((n, k) => n + k.after.length, 0),

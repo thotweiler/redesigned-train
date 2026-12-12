@@ -423,7 +423,7 @@ export const rosterModule = {
                 return slice;
             },
             describe(data, ctx) {
-                return `Removed ${charName(ctx, data.char)} from the cast list.`;
+                return `Removed ${charName(ctx, data.char)} from this chat.`;
             },
         },
     },

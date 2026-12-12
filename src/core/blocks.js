@@ -156,3 +156,22 @@ function finishBlock(b) {
     }
     return { kind: b.kind, line: b.line, usable: errors.length === 0, errors, warnings, data };
 }
+
+/**
+ * Write one NPC as a [story-engine npc] block (used to build characters files, such as the mock
+ * casts' companion files). Keys as in a block: name, aliases (list), body plan, features (list of
+ * { what, where }), and any trait; nested objects are left out.
+ */
+export function npcBlockText(n) {
+    const lines = ['[story-engine npc]', `format: ${BLOCK_FORMAT}`];
+    for (const [k, v] of Object.entries(n)) {
+        if (k === 'format' || k === 'note' || v === undefined || v === null) continue;
+        let val = v;
+        if (k === 'features' && Array.isArray(v)) val = v.map(f => (f && typeof f === 'object' ? `${f.what}, ${f.where}` : String(f))).join('; ');
+        else if (Array.isArray(v)) val = v.join(', ');
+        else if (typeof v === 'object') continue;
+        lines.push(`${k}: ${String(val).replace(/\r?\n/g, ' ')}`);
+    }
+    lines.push('[/story-engine]');
+    return lines.join('\n');
+}

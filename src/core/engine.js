@@ -29,6 +29,7 @@ import { BLOCK_FORMAT } from './blocks.js';
 import { fingerprint, makeId } from './util.js';
 import { stripTagsForPrompt } from './display.js';
 import { CastStore } from './cast/store.js';
+import { CAST_FORMAT } from './cast/load.js';
 import { castSnapshot } from './cast/basis.js';
 import { basisForValues, rollCharacter } from './cast/roll.js';
 import { effectivePlan, plainPlan } from './cast/basis.js';
@@ -322,7 +323,7 @@ export class Engine {
         this.chatCast = r.ok
             ? { id: ref.id, hash: r.hash, cast: r.cast, name: r.cast.name, edition: r.cast.edition, updated: Boolean(r.updated), fromCard, refused: null, problems: r.problems }
             : { id: ref.id, hash: null, cast: null, name: ref.id, edition: '', updated: false, fromCard, refused: r.refused, problems: r.problems ?? [] };
-        // A new chat whose card has a default cast starts with it (and its NPCs).
+        // A new chat whose card has a default cast starts with it.
         if (fromCard && r.ok && lastUserIndex(this.host.getChat()) === -1) {
             await this.chooseCast(ref.id, { quiet: true });
             return this.chatCast;
@@ -373,9 +374,24 @@ export class Engine {
         return ok;
     }
 
+    /**
+     * Add hand-written characters (pasted, or a characters file: [story-engine npc] blocks). A cast
+     * never holds characters. With a cast in this chat, each joins with its own copy of the cast's
+     * body settings for its values (a dog's tail, a species' density), like a rolled character; later
+     * cast edits reach it only through "Update to current cast".
+     */
     async loadNpcs(text) {
+        if (this.casts && this.chatCastFor !== this.host.getChatId()) await this.loadChatCast();
         const names = Object.values(this.last?.state.roster.characters ?? {}).map(c => c.name);
         const { changes, notes } = npcBlocksToChanges(text, this.host.rng, names);
+        const cc = this.chatCast;
+        if (cc?.cast && !cc.fromCard) {
+            this.ensureSnapshot();
+            for (const c of changes) {
+                c.data.castRef = { cast: cc.cast.id, name: cc.cast.name, kind: null, edition: cc.cast.edition || null, hash: cc.hash };
+                c.data.basis = basisForValues(cc.cast, null, c.data.fields ?? {});
+            }
+        }
         if (changes.length) await this.handChanges(changes);
         return { added: changes.length, notes };
     }
@@ -439,8 +455,8 @@ export class Engine {
     }
 
     /**
-     * Use a cast in this chat: its named NPCs join as copies (later cast edits don't change them),
-     * and it becomes the card's default for new chats.
+     * Use a cast in this chat, and make it the card's default for new chats. A cast is a generator:
+     * choosing one adds no characters (hand-written characters come from a characters file).
      */
     async chooseCast(id, { quiet = false } = {}) {
         const r = await this.casts?.load(id, null);
@@ -449,30 +465,10 @@ export class Engine {
         this.chatCastFor = this.host.getChatId();
         this.ensureSnapshot();
         await this.host.setCardCast?.(id);
-        const state = this.refresh().state;
-        const names = Object.values(state.roster.characters).map(c => c.name);
-        const changes = [];
-        const notes = [];
-        for (const npc of r.cast.npcs) {
-            const out = npcBlocksToChanges(npc.text, this.host.rng, [...names, ...changes.map(c => c.data.name)]);
-            for (const n of out.notes) if (n.level !== 'info') notes.push({ level: n.level, text: `${npc.where}: ${n.text}` });
-            for (const c of out.changes) {
-                c.data.id = `n_${r.cast.id}_${c.data.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
-                if (state.roster.characters[c.data.id]) continue;
-                c.data.origin = { how: 'cast' };
-                c.data.castRef = { cast: r.cast.id, name: r.cast.name, kind: null, edition: r.cast.edition || null, hash: r.hash };
-                // Its own copy of the body settings its values bring (a dog's tail, a species' density).
-                c.data.basis = basisForValues(r.cast, null, c.data.fields ?? {});
-                changes.push(c);
-            }
-        }
-        if (changes.length) await this.handChanges(changes);
-        else {
-            await this.host.saveMeta();
-            await this.inject();
-        }
+        await this.host.saveMeta();
+        await this.inject();
         void quiet;
-        return { ok: true, added: changes.length, notes };
+        return { ok: true };
     }
 
     /**
@@ -600,7 +596,7 @@ export class Engine {
         lines.push('=== Story Engine: state + log ===');
         lines.push(`Extension ${v.extension} | SillyTavern ${v.sillyTavern} | block format ${BLOCK_FORMAT} | record format ${RECORD_VERSION}`);
         const cc = this.chatCast;
-        lines.push(`Cast: ${cc ? `${cc.name} (${cc.id}${cc.edition ? `, edition ${cc.edition}` : ''}, ${cc.hash ?? 'not loaded'}${cc.refused ? `, REFUSED: ${cc.refused}` : ''})` : '(none)'} | cast format 1`);
+        lines.push(`Cast: ${cc ? `${cc.name} (${cc.id}${cc.edition ? `, edition ${cc.edition}` : ''}, ${cc.hash ?? 'not loaded'}${cc.refused ? `, REFUSED: ${cc.refused}` : ''})` : '(none)'} | cast format ${CAST_FORMAT}`);
         lines.push(`Chat: ${this.host.getChatId() ?? '(unknown)'} | messages: ${chat.length} | last reply: #${lastReplyIndex(chat)}`);
         lines.push(`Injection: ${this.lastInjection.tokens} tokens (cap ${this.host.getSettings().tokenCap}), ${this.lastInjection.kept.length} lines kept, ${this.lastInjection.dropped.length} left out`);
         lines.push('');

@@ -61,7 +61,7 @@ export function createPanel(engine, registry, display = null) {
         content));
 
     const status = el('div', { class: 'se-status' });
-    const castBox = el('div', { class: 'se-cast se-characters' });
+    const charBox = el('div', { class: 'se-characters' });
     const hudBox = el('div', { class: 'se-hud' });
     const injectBox = el('pre', { class: 'se-inject' });
     const logBox = el('div', { class: 'se-log' });
@@ -105,7 +105,7 @@ export function createPanel(engine, registry, display = null) {
             ? el('div', { class: 'se-dim', text: 'Not available in this SillyTavern version.' })
             : null,
         displaySwitch('hudBar', 'HUD bar at the top of each reply'),
-        displaySwitch('castStrip', 'Cast strip: who\'s named in the reply'),
+        displaySwitch('characterStrip', 'Character strip: who\'s named in the reply'),
         displaySwitch('dialogueHover', 'Dialogue hover cards (hides the [[...]] tags)'));
 
     // --- Edit a trait ---------------------------------------------------------------------
@@ -139,6 +139,17 @@ export function createPanel(engine, registry, display = null) {
         toast(r.added ? 'success' : 'warning', `${r.added} NPC${r.added === 1 ? '' : 's'} added.${problems.length ? ` ${problems.join(' ')}` : ''}`);
         if (r.added) npcText.value = '';
     } }, 'Add NPCs');
+    // A characters file: hand-written characters as [story-engine npc] blocks (a cast never holds characters).
+    const npcFile = el('input', { type: 'file', accept: '.txt,.md,text/plain', id: 'story_engine_npc_file', class: 'se-file' });
+    npcFile.addEventListener('change', async () => {
+        const f = npcFile.files?.[0];
+        if (!f) return;
+        const text = await f.text();
+        npcFile.value = '';
+        const r = await engine.loadNpcs(text);
+        const problems = r.notes.filter(n => n.level !== 'info').map(n => n.text);
+        toast(r.added ? 'success' : 'warning', `${r.added} NPC${r.added === 1 ? '' : 's'} added from ${f.name}.${problems.length ? ` ${problems.join(' ')}` : ''}`);
+    });
 
     // --- Cast file (Phase 2) ----------------------------------------------------------------
     const castStatus = el('div', { class: 'se-cast-status' });
@@ -172,8 +183,7 @@ export function createPanel(engine, registry, display = null) {
         if (!castSelect.value) return toast('warning', 'Import a cast file first.');
         const r = await engine.chooseCast(castSelect.value);
         if (!r.ok) return toast('error', r.refused);
-        const extra = r.notes?.length ? ` ${r.notes.map(n => n.text).join(' ')}` : '';
-        toast('success', `This chat now uses ${engine.chatCast.name}.${r.added ? ` ${r.added} cast NPC${r.added === 1 ? '' : 's'} joined.` : ''}${extra}`);
+        toast('success', `This chat now uses ${engine.chatCast.name}.`);
     } }, 'Use in this chat');
     let removeArmed = null;
     const removeCastBtn = el('div', { class: 'menu_button', onclick: async () => {
@@ -325,7 +335,7 @@ export function createPanel(engine, registry, display = null) {
             el('div', { class: 'se-row' }, askBtn, tryBtn),
             askPreview,
             queueBox),
-        section('Characters', castBox),
+        section('Characters', charBox),
         section('HUD (read from the narrator\'s replies)', hudBox),
         section('Edit a trait',
             el('div', { class: 'se-row' }, charSelect, fieldInput),
@@ -333,7 +343,8 @@ export function createPanel(engine, registry, display = null) {
             el('div', { class: 'se-row' }, causeInput, applyEdit),
             el('div', { class: 'se-dim', text: 'Rules for this character (fixed, changeable, change-event only). The chat\'s rules win.' }),
             rulesRow),
-        section('Hand-written NPCs', npcText, npcBtn),
+        section('Hand-written NPCs', npcText, npcBtn,
+            el('label', { class: 'se-row' }, 'Load a characters file: ', npcFile)),
         section('What the narrator gets', injectBox),
         section('Change log (newest first)', logBox),
         el('details', { class: 'se-testing' },
@@ -384,7 +395,7 @@ export function createPanel(engine, registry, display = null) {
         ] : []));
 
         // characters
-        castBox.replaceChildren(...(chars.length ? chars.map(c => characterRow(c, r)) : [el('div', { class: 'se-dim', text: 'Nobody yet.' })]));
+        charBox.replaceChildren(...(chars.length ? chars.map(c => characterRow(c, r)) : [el('div', { class: 'se-dim', text: 'Nobody yet.' })]));
 
         // character picker (keep selection)
         const keep = charSelect.value;

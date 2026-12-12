@@ -33,7 +33,7 @@
 .mes_text .custom-se-hud-part { white-space: nowrap; }
 .mes_text .custom-se-hud-weather i { font-size: 1.15em; }
 .mes_text .custom-se-hud-season { opacity: 0.7; }
-.mes_text .custom-se-caststrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 8px 0; }
+.mes_text .custom-se-charstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 8px 0; }
 .mes_text .custom-se-chip {
     position: relative; display: inline-block; padding: 1px 9px; border-radius: 999px; cursor: help;
     font-size: 0.82em; background: rgba(128, 128, 128, 0.18); border: 1px solid rgba(128, 128, 128, 0.3);

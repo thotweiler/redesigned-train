@@ -24,7 +24,7 @@ export function installDisplay(engine) {
 
     const mf = ctx().messageFormatter;
     if (!mf || typeof mf.addHook !== 'function') {
-        console.warn(LOG, 'this SillyTavern has no message formatter hooks; the HUD bar, cast strip and dialogue hover are off');
+        console.warn(LOG, 'this SillyTavern has no message formatter hooks; the HUD bar, character strip and dialogue hover are off');
         return { available: false, rerender: () => {} };
     }
     mf.addHook(function storyEngineBeforeRegex(mes, c) {
