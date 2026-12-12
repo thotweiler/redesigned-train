@@ -49,6 +49,7 @@ export const diceModule = {
                 continue;
             }
             const ids = [];
+            const created = [];
             const kindName = cast.kinds[item.kind]?.name ?? item.kind;
             for (let i = 0; i < (item.count ?? 1); i++) {
                 const id = makeId('c', ctx.rng);
@@ -59,7 +60,7 @@ export const diceModule = {
                     if (k === 'name') continue;
                     fields[k] = toField(v);
                 }
-                changes.push({
+                created.push({
                     module: 'roster',
                     type: 'character.create',
                     origin: 'request',
@@ -75,6 +76,10 @@ export const diceModule = {
                     },
                 });
             }
+            // Characters rolled together as a group (roommates, a team) remember it, so later
+            // modules (relationships) can link them.
+            if (item.group) for (const ch of created) ch.data.origin = { how: 'requested', group: item.group, groupMates: ids.filter(x => x !== ch.data.id) };
+            changes.push(...created);
             requests.push({ type: 'roll', data: { chars: ids, kind: item.kind, bounds: item.bounds ?? {}, shared: item.shared ?? [] } });
         }
         return { changes, requests };
@@ -174,7 +179,7 @@ export function rollFor(ctx, c, kindId, bounds = {}, extraFixed = {}, earlier = 
     for (const [k, e] of Object.entries(res.appended)) {
         changes.push({ module: 'roster', type: 'field.add', data: { char: c.id, field: k, value: e.value, joiner: cast.traits[k]?.joiner ?? '; ' } });
     }
-    // Values shared with the first member of a group (roommates share a year and a dorm) are this
+    // Values shared with the first member of a group (roommates share a year, a dorm and a room) are this
     // character's too. They came from the dice, so a swipe rolls them again.
     for (const [k, e] of Object.entries(extraFixed)) {
         if (c.fields[k] || res.values[k] || res.appended[k]) continue;

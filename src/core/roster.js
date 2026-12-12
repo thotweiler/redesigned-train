@@ -4,7 +4,8 @@
 // {
 //   id, v: 1, name, aliases: [],
 //   tier: 'extra' | 'rolled' | 'hand-written' | 'persona',
-//   origin: { how: 'requested'|'rolled'|'extra'|'promoted'|'clock'|'by-hand'|'hand-written'|'persona', turn },
+//   origin: { how: 'requested'|'rolled'|'extra'|'promoted'|'clock'|'by-hand'|'hand-written'|'persona', turn,
+//             group?, groupMates? },               group: the cast group it was rolled in (roommates), with the ids rolled with it
 //   castRef: { cast, kind, edition, hash } | null,   the cast version it was rolled from (Phase 2)
 //   basis: { overrides, multipliers } | null,        its own body settings (src/core/cast/basis.js)
 //   rules: { fields } | null,                        its own trait-rule overrides (src/core/rules.js)
@@ -18,6 +19,16 @@
 import { canOverwrite, fieldRule, formatValue, isSource, normalizeFieldName, parseMeasurement } from './fields.js';
 import { isPlainObject } from './util.js';
 import { rulesOf } from './rules.js';
+
+/** A new character's origin: how it came in, and the group it was rolled in, if any. */
+function originOf(origin, turn) {
+    const out = { how: typeof origin?.how === 'string' ? origin.how : 'by-hand', turn: turn ?? null };
+    if (typeof origin?.group === 'string' && origin.group.trim()) {
+        out.group = origin.group.trim().slice(0, 80);
+        out.groupMates = Array.isArray(origin.groupMates) ? origin.groupMates.filter(x => typeof x === 'string').slice(0, 50) : [];
+    }
+    return out;
+}
 
 export const CHARACTER_VERSION = 1;
 const TIERS = new Set(['extra', 'rolled', 'hand-written', 'persona']);
@@ -130,7 +141,7 @@ export const rosterModule = {
                     name: data.name,
                     aliases: Array.isArray(data.aliases) ? data.aliases.map(String) : [],
                     tier: data.tier,
-                    origin: { how: data.origin?.how ?? 'by-hand', turn: ctx.turn ?? null },
+                    origin: originOf(data.origin, ctx.turn),
                     castRef: isPlainObject(data.castRef) ? { ...data.castRef } : null,
                     basis: isPlainObject(data.basis) ? data.basis : null,
                     rules: null,
