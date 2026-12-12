@@ -3,7 +3,7 @@
 
 import { defaultRng } from '../core/util.js';
 
-export const EXTENSION_VERSION = '0.3.3';
+export const EXTENSION_VERSION = '0.3.4';
 export const SETTINGS_KEY = 'story_engine';
 export const PROMPT_KEY = 'story_engine';
 

@@ -115,7 +115,8 @@ export class Engine {
             // messages are left out to save context. Saved messages are never touched.
             if (Array.isArray(promptChat)) stripTagsForPrompt(promptChat, { keepLastReplies: 2 });
             if (SKIP_TYPES.has(type)) return { skipped: true };
-            if (this.casts && this.chatCastFor !== this.host.getChatId()) await this.loadChatCast();
+            // Load the chat's cast if it isn't loaded (a queued request needs it to roll).
+            if (this.casts && (this.chatCastFor !== this.host.getChatId() || (!this.chatCast?.cast && this.queued().length))) await this.loadChatCast();
             const chat = this.host.getChat();
             let dirty = false;
 
@@ -178,7 +179,9 @@ export class Engine {
                 const out = mod.readMessage(queueOnly ? '' : msg.mes, { state: base.state, rng: this.host.rng, registry: this.registry, ...this.castCtx(), queued }) ?? {};
                 for (const c of out.changes ?? []) changes.push({ module: c.module ?? mod.id, type: c.type, data: c.data, origin: c.origin ?? 'request' });
                 for (const r of out.requests ?? []) requests.push({ module: mod.id, type: r.type, data: r.data });
-                for (const q of queued) used.add(q.id);
+                // A module that couldn't act on its queued requests says which ones it used;
+                // the rest stay queued for the next message instead of being lost.
+                for (const id of Array.isArray(out.used) ? out.used : queued.map(q => q.id)) used.add(id);
             } catch (e) {
                 console.error(`[Story Engine] ${mod.id} failed to read the message`, e);
             }

@@ -37,8 +37,9 @@ export const diceModule = {
         const changes = [];
         const requests = [];
         const cast = ctx.cast;
+        // Without the chat's cast nothing can be rolled: keep every request queued.
+        if (!cast) return { changes, requests, used: [] };
         for (const item of ctx.queued ?? []) {
-            if (!cast) break;
             if (item.what === 'promote') {
                 const c = ctx.state.roster.characters[item.char];
                 if (!c) continue;

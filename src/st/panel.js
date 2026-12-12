@@ -11,7 +11,7 @@ function el(tag, attrs = {}, ...children) {
     for (const [k, v] of Object.entries(attrs)) {
         if (k === 'class') e.className = v;
         else if (k === 'text') e.textContent = v;
-        else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+        else if (k.startsWith('on')) e.addEventListener(k.slice(2), guarded(v));
         else if (v !== undefined && v !== null && v !== false) e.setAttribute(k, v === true ? '' : v);
     }
     for (const c of children.flat()) {
@@ -24,6 +24,21 @@ function el(tag, attrs = {}, ...children) {
 function toast(kind, text) {
     const t = globalThis.toastr;
     if (t && typeof t[kind] === 'function') t[kind](text, 'Story Engine');
+}
+
+// A panel action that fails says so in a popup instead of doing nothing.
+function guarded(fn) {
+    const fail = (e) => {
+        console.error('[Story Engine] panel action failed', e);
+        toast('error', `That didn't work: ${e?.message ?? e}. Please send Copy state + log.`);
+    };
+    return function (...args) {
+        try {
+            const r = fn.apply(this, args);
+            if (r && typeof r.then === 'function') r.catch(fail);
+            return r;
+        } catch (e) { fail(e); }
+    };
 }
 
 async function copyToClipboard(text) {
