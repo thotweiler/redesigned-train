@@ -24,10 +24,12 @@
 //                                         library is kept in memory for this session only
 // }
 
-import { assemble, collectLines } from './inject.js';
+import { assemble, collectLines, prepareLines } from './inject.js';
+import { renderCleaned, LINE_FORMATS } from './lines.js';
 import {
-    addHandChanges, addTurn, ensureHeader, getHeader, getQueue, getRollSet, getTurns, isReply, isUserMessage,
-    lastReplyIndex, lastUserIndex, removeHandChange, RECORD_VERSION, setRollSet, storeHudReadings, stripRollSet, targetTurnForReply,
+    addHandChanges, addTurn, ensureHeader, getHeader, getInjectionRecord, getQueue, getRollSet, getTurns, isReply, isUserMessage,
+    lastReplyIndex, lastUserIndex, removeHandChange, RECORD_VERSION, setInjectionRecord, setRollSet, storeHudReadings, stripInjectionRecord,
+    stripRollSet, targetTurnForReply,
 } from './records.js';
 import { rebuild } from './rebuild.js';
 import { BLOCK_FORMAT } from './blocks.js';
@@ -63,7 +65,9 @@ export class Engine {
         this.registry = registry;
         this.pending = null;
         this.last = null;
-        this.lastInjection = { text: '', kept: [], dropped: [], tokens: 0 };
+        this.lastInjection = { text: '', kept: [], dropped: [], refused: [], tokens: 0, byModule: {}, cap: 0 };
+        /** The injection sent for a reply being written: stored on the reply when it arrives (ST-11). */
+        this.pendingInjection = null;
         this.listeners = new Set();
         this.casts = host.castIO ? new CastStore(host.castIO) : null;
         /** The current chat's cast: { id, hash, cast, name, edition, updated, fromCard, refused } | null */
@@ -100,9 +104,13 @@ export class Engine {
         return ids;
     }
 
-    /** Rebuild state from the chat. Cheap; call after anything changes. */
-    refresh({ withPending = true } = {}) {
+    /**
+     * Rebuild state from the chat. Cheap; call after anything changes. skipReply: a reply a swipe is
+     * rewriting, left out of the state its new version is written from.
+     */
+    refresh({ withPending = true, skipReply = null } = {}) {
         this.last = rebuild({
+            skipReply,
             chat: this.host.getChat(),
             meta: this.host.getMeta(),
             registry: this.registry,
@@ -116,25 +124,65 @@ export class Engine {
         return this.last;
     }
 
-    /** Rebuild, assemble the injection under the cap, and write it to the prompt slot. */
-    async inject() {
-        const result = this.refresh();
-        const lines = collectLines({
+    /**
+     * Rebuild, build the fact block under the cap (I-8, I-11a) and write it to the prompt slot.
+     * Lines are checked and rendered in their fixed formats (src/core/lines.js, inject.js).
+     */
+    async inject({ skipReply = null } = {}) {
+        const result = this.refresh({ skipReply });
+        const count = (s) => this.host.countTokens(s);
+        const raw = collectLines({
             state: result.state,
             registry: this.registry,
             enabledIds: this.enabledIds(),
             log: result.log,
-            ctx: { ...this.castCtx(), pendingRollSet: this.pending?.rollSet ?? null },
+            ctx: { ...this.castCtx(), pendingRollSet: this.pending?.rollSet ?? null, replyIdx: this.pending?.replyIdx ?? null },
         });
+        const prepared = await prepareLines(raw, count);
+        for (const r of prepared.refused) {
+            result.log.push({ kind: 'inject', level: 'warn', at: null, text: `Left out of the ${LINE_FORMATS[r.format]?.tag ?? ''} line${r.subject && r.subject !== 'the in-world time' ? ` about ${r.subject}` : ''}: ${r.why}.` });
+        }
         const cap = Math.max(0, Number(this.host.getSettings().tokenCap) || 0);
-        const out = await assemble(lines, cap, (s) => this.host.countTokens(s));
+        const player = Object.values(result.state.roster.characters).find(c => c.madeFrom === 'persona');
+        const out = await assemble(prepared.lines, cap, count, { playerId: player?.id ?? null });
         for (const d of out.dropped) {
             result.log.push({ kind: 'inject', level: 'warn', at: null, text: `Left out of the prompt to stay under the ${cap}-token cap: "${d.text.slice(0, 80)}${d.text.length > 80 ? '…' : ''}" (${d.module}).` });
         }
-        this.lastInjection = out;
+        this.lastInjection = {
+            ...out,
+            cap,
+            refused: prepared.refused,
+        };
         this.host.setPrompt(out.text);
         this.emit();
-        return out;
+        return this.lastInjection;
+    }
+
+    /** The record of an injection, as stored on the reply it was sent for (ST-11). */
+    injectionRecord(inj = this.lastInjection) {
+        const brief = (l) => ({ format: l.format ?? null, module: l.module, text: l.text });
+        return {
+            v: 1,
+            text: inj.text,
+            tokens: inj.tokens,
+            cap: inj.cap,
+            byModule: { ...inj.byModule },
+            lines: inj.kept.map(brief),
+            dropped: inj.dropped.map(brief),
+            refused: (inj.refused ?? []).map(r => ({ format: r.format, module: r.module, subject: r.subject, why: r.why })),
+        };
+    }
+
+    /** The reply a pending injection was sent for has arrived: store the record on it. */
+    attachInjection(mesId, type) {
+        const p = this.pendingInjection;
+        if (!p) return false;
+        const chat = this.host.getChat();
+        const msg = chat[mesId];
+        if (!msg || !isReply(msg) || mesId !== p.replyIdx || ['continue', 'first_message', 'command'].includes(type)) return false;
+        setInjectionRecord(msg, p.record);
+        this.pendingInjection = null;
+        return true;
     }
 
     /**
@@ -158,6 +206,7 @@ export class Engine {
                 if (lastIdx >= 0 && isReply(chat[lastIdx])) {
                     stripRollSet(chat[lastIdx]);
                     stripSpaceBuild(chat[lastIdx]);
+                    stripInjectionRecord(chat[lastIdx]);
                 }
             }
 
@@ -184,7 +233,19 @@ export class Engine {
             dirty = this.buildMissingSpaces({ skipIndex: busy }) || dirty;
 
             if (dirty) await this.host.saveChat();
-            return await this.inject();
+            const out = await this.inject({ skipReply: type === 'swipe' ? chat.length - 1 : null });
+            this.pendingInjection = null;
+            if (NEW_REPLY_TYPES.has(type)) {
+                const lastIdx = chat.length - 1;
+                this.pendingInjection = {
+                    record: this.injectionRecord(out),
+                    replyIdx: type === 'swipe' ? lastIdx : chat.length,
+                    type,
+                    chatLength: chat.length,
+                    swipeCount: type === 'swipe' && lastIdx >= 0 ? (chat[lastIdx].swipes?.length ?? 0) : null,
+                };
+            }
+            return out;
         } catch (e) {
             console.error('[Story Engine] interceptor failed; the narrator continues with the last good state', e);
             this.pending = null;
@@ -272,7 +333,8 @@ export class Engine {
         if (!isNewSwipe) return false;
         const a = stripRollSet(msg);
         const b = stripSpaceBuild(msg);
-        return a || b;
+        const c = stripInjectionRecord(msg);
+        return a || b || c;
     }
 
     /**
@@ -317,6 +379,7 @@ export class Engine {
     async onReplyReceived(mesId, type) {
         const chat = this.host.getChat();
         this.keepHudReadings();
+        this.attachInjection(mesId, type);
         if (!this.pending) {
             this.refresh();
             await this.ensureSpaces();
@@ -339,9 +402,18 @@ export class Engine {
 
     /** Generation finished (or stopped). Attach the roll set if a reply arrived without an event. */
     async onGenerationEnded() {
+        const chat = this.host.getChat();
+        const pi = this.pendingInjection;
+        if (pi) {
+            const m = chat[pi.replyIdx];
+            const came = pi.type === 'swipe' ? (m && (m.swipes?.length ?? 0) > (pi.swipeCount ?? Infinity)) : (chat.length > pi.chatLength);
+            if (came && m && isReply(m) && !getInjectionRecord(m) && this.attachInjection(pi.replyIdx, pi.type) && !this.pending) {
+                await this.host.saveChat();
+                this.refresh();
+            }
+        }
         const p = this.pending;
         if (!p) return false;
-        const chat = this.host.getChat();
         const msg = chat[p.replyIdx];
         const arrived = p.type === 'swipe'
             ? (msg && (msg.swipes?.length ?? 0) > (p.swipeCount ?? Infinity))
@@ -361,6 +433,7 @@ export class Engine {
 
     onChatChanged() {
         this.pending = null;
+        this.pendingInjection = null;
         this.chatCast = null;
         this.chatSetting = null;
         this.library = { settingId: null, file: null, spaces: {}, problems: [], loaded: false, readOnly: false };
@@ -886,8 +959,8 @@ export class Engine {
             const ch = { id: 'preview', name, castRef: { kind: chk.request.kind }, basis: r.basis, fields };
             const bp = cast.bodyPlans[String(fields.body_plan?.value ?? '')];
             const body = bp ? measure(effectivePlan(plainPlan(bp), r.basis), fields) : null;
-            const sheet = dice.arrivalSheet(cast, ch, body);
-            results.push({ name, basics: sheet.basics, details: sheet.details, body, notes: r.notes });
+            const lines = dice.arrivalLines(dice.arrivalSheet(cast, ch, body)).map(l => renderCleaned(l));
+            results.push({ name, basics: lines[0] ?? null, details: lines[1] ?? null, body, notes: r.notes });
         }
         return { ok: true, results };
     }
@@ -1107,6 +1180,27 @@ export class Engine {
         return res;
     }
 
+    /**
+     * Every known character, space, region and faction name, aliases too: the names an injection line
+     * may use (I-7's machine checks, AT-E-2).
+     */
+    knownNames() {
+        const r = this.last ?? this.refresh();
+        const setting = this.settingNow();
+        const out = new Set();
+        const add = (x) => {
+            if (!x) return;
+            if (x.name) out.add(String(x.name));
+            for (const a of [].concat(x.aliases ?? [])) if (typeof a === 'string' && a.trim()) out.add(a.trim());
+        };
+        for (const c of Object.values(r.state.roster.characters)) add(c);
+        for (const sp of Object.values(this.libraryNow())) add(sp);
+        for (const i of Object.values(r.state.setting?.improvised ?? {})) add(i);
+        for (const g of Object.values(setting.regions ?? {})) add(g);
+        for (const f of Object.values(setting.factions ?? {})) add(f);
+        return [...out];
+    }
+
     /** The chat's improvised spaces (ST-9). */
     improvisedSpaces() {
         const r = this.last ?? this.refresh();
@@ -1209,9 +1303,25 @@ export class Engine {
         return this.last?.hudReadings?.get(index) ?? null;
     }
 
-    /** What the last injection held (text, tokens, kept and dropped lines). */
+    /** What the last injection held (text, tokens, kept, dropped and refused lines, tokens per module). */
     injectionNow() {
         return this.lastInjection;
+    }
+
+    /** The injection a reply was written with, for its current swipe (C-R11, ST-11), or null. */
+    injectionOf(mesId) {
+        return getInjectionRecord(this.host.getChat()[mesId]);
+    }
+
+    /** Every narrator reply with the injection its current swipe was written with: [{ mesId, swipe, record }]. */
+    injectionRecords() {
+        const out = [];
+        this.host.getChat().forEach((msg, i) => {
+            if (!isReply(msg)) return;
+            const record = getInjectionRecord(msg);
+            if (record) out.push({ mesId: i, swipe: Number(msg.swipe_id ?? 0), record });
+        });
+        return out;
     }
 
     /** This chat's dice cast, for display. */

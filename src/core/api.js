@@ -7,7 +7,7 @@
 // and clocks join in their own phases.
 
 export const ENGINE_API = Object.freeze({
-    'state and log': ['stateNow', 'injectionNow', 'copyText', 'inject', 'onUpdate', 'chatSettings', 'enabledIds', 'setModuleEnabled', 'setFieldRules', 'features', 'hudReadingOf'],
+    'state and log': ['stateNow', 'injectionNow', 'injectionOf', 'injectionRecords', 'knownNames', 'copyText', 'inject', 'onUpdate', 'chatSettings', 'enabledIds', 'setModuleEnabled', 'setFieldRules', 'features', 'hudReadingOf'],
     'changes and undo': ['handChanges', 'handEdit', 'undo', 'removeHandChange'],
     'rolling': ['requestMenu', 'queueRequest', 'removeQueued', 'queued', 'tryRoll', 'reroll', 'updateToCurrentCast'],
     'characters and profiles': ['characterViews', 'characterView', 'editTrait', 'setCharacterRule', 'deriveFor', 'loadProfiles', 'pendingProfileDiffs', 'applyProfileUpdate', 'keepProfile', 'addTestCharacter'],

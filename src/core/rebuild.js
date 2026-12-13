@@ -25,7 +25,7 @@ import { deriveSpaces } from './spaces/resolve.js';
  * @param {object|null} p.library        the setting's library spaces ({ id: space }), or null (v0.4.1, SP-14)
  * @returns {{ state, log, changeIndex: Map<string, object>, turnInfo: object[] }}
  */
-export function rebuild({ chat, meta, registry, persona = null, pendingRollSet = null, hudFormat = undefined, cast = null, setting = null, library = null }) {
+export function rebuild({ chat, meta, registry, persona = null, pendingRollSet = null, hudFormat = undefined, cast = null, setting = null, library = null, skipReply = null }) {
     const header = getHeader(meta);
     const state = registry.initialState();
     const world = setting ?? builtInSetting();
@@ -185,7 +185,8 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
     const replies = [];
     const hudReadings = new Map();
     chat.forEach((msg, i) => {
-        if (!isReply(msg)) return;
+        // A reply being rewritten by a swipe is not part of the state its new version is written from.
+        if (!isReply(msg) || i === skipReply) return;
         const reading = hudReadingFor(msg, hudFormat);
         hudReadings.set(i, reading);
         replies.push({ index: i, reading });

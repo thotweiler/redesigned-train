@@ -3,11 +3,10 @@
 // - Type "#roll Name" in a message: a test character with that name is requested, and the
 //   dice roll their height. Swipe the reply and the height re-rolls; swipe back and the old
 //   height returns; delete your message and they're gone.
-// - Injects one line listing test characters in height order, computed fresh from the
-//   current heights every time (the "dependent math" check for change events).
+// - Injects nothing (v0.4.2): every injected line uses a line format of REQUIREMENTS.md 7.3 (I-1, I-4),
+//   so the old test line listing heights is gone. The panel shows the heights instead.
 
 import { rollInt, makeId } from '../../core/util.js';
-import { formatValue } from '../../core/fields.js';
 
 const ROLL_RE = /#roll\s+([^\n#]+)/gi;
 
@@ -15,7 +14,7 @@ export const testModule = {
     id: 'test',
     version: 1,
     name: 'Test tools',
-    perChat: { default: false, label: 'Test tools (#roll, test line in the prompt)' },
+    perChat: { default: false, label: 'Test tools (#roll)' },
     reads: ['roster'],
     initialState: () => ({}),
     changes: {},
@@ -42,15 +41,5 @@ export const testModule = {
         if (request.type !== 'height') return [];
         const cm = rollInt(ctx.rng, 150, 210);
         return [{ module: 'roster', type: 'field.set', data: { char: request.data.char, field: 'height', value: cm, unit: 'cm', metric: cm, metricUnit: 'cm', src: 'roll' } }];
-    },
-
-    inject(state) {
-        const people = Object.values(state.roster.characters)
-            .map(c => ({ name: c.name, h: c.fields.height }))
-            .filter(p => p.h && Number.isFinite(Number(p.h.metric ?? p.h.value)));
-        if (!people.length) return [];
-        people.sort((a, b) => Number(b.h.metric ?? b.h.value) - Number(a.h.metric ?? a.h.value));
-        const list = people.map(p => `${p.name} (${formatValue(p.h)})`).join(' > ');
-        return [{ text: `[Story Engine test] Height order: ${list}.`, priority: 10 }];
     },
 };

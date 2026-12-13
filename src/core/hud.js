@@ -9,6 +9,7 @@
 // bundled with it).
 
 import { HUD_FORMAT } from './hud-format.js';
+import { isInjectionLine } from './lines.js';
 
 export const HUD_FIELDS = Object.freeze(['date', 'time', 'location', 'season', 'weather', 'temperature']);
 const TEXT_FIELDS = ['date', 'time', 'location', 'season', 'weather'];
@@ -145,6 +146,11 @@ export function readHud(text, format = HUD_FORMAT) {
     if (firstIdx === -1) {
         return { found: false, ok: false, onFirstLine: false, values: null, problems: ['The reply is empty.'], line: null };
     }
+    // C-R14: a reply that starts with an injection line repeats what Story Engine sent; none of it is
+    // read as a HUD (a repeated block could hold an old date).
+    if (isInjectionLine(lines[firstIdx])) {
+        return { found: false, ok: false, onFirstLine: false, values: null, injectionEcho: true, problems: ['The reply starts with a Story Engine line (the narrator repeated what Story Engine sent), so it is not read as a HUD.'], line: null };
+    }
 
     let idx = looksLikeHud(lines[firstIdx], format) ? firstIdx : -1;
     if (idx === -1) {
@@ -229,12 +235,18 @@ export function parseHudLine(line, format = HUD_FORMAT) {
  */
 export function deriveHud(replies, format = HUD_FORMAT) {
     let hud = null;
+    let lastTemperature = null;
     const log = [];
     for (const { index, text, reading } of replies) {
         const r = reading ?? readHud(text, format);
         if (r.found && r.ok) {
-            hud = { ...r.values, fromMessage: index, carried: false };
+            // The last temperature given as a number (°F) carries forward for the [Time] line (LF-1).
+            if (Number.isFinite(r.values.temperatureF)) lastTemperature = { value: r.values.temperatureF, from: index };
+            hud = { ...r.values, fromMessage: index, carried: false, lastTemperatureF: lastTemperature?.value ?? null, lastTemperatureFrom: lastTemperature?.from ?? null };
             for (const p of r.problems ?? []) log.push({ kind: 'hud', level: 'warn', at: index, text: `HUD in reply #${index}: ${p}` });
+        } else if (r.injectionEcho) {
+            log.push({ kind: 'hud', level: 'warn', at: index, text: `Reply #${index} starts with a Story Engine line (the narrator repeated what Story Engine sent), so it isn't read as a HUD.${hud ? ` Kept the values from reply #${hud.fromMessage}.` : ''}` });
+            if (hud) hud = { ...hud, carried: true };
         } else if (r.found && !r.ok) {
             log.push({ kind: 'hud', level: 'warn', at: index, text: `HUD in reply #${index} couldn't be read (${(r.problems ?? []).join(' ')})${hud ? ` Kept the values from reply #${hud.fromMessage}.` : ''}` });
             if (hud) hud = { ...hud, carried: true };
@@ -246,10 +258,3 @@ export function deriveHud(replies, format = HUD_FORMAT) {
     return { hud, log };
 }
 
-/** The line injected so the narrator can keep the HUD correct. The "Last HUD" is written in the format. */
-export function hudInjectionText(hud, format = HUD_FORMAT) {
-    if (!hud) return null;
-    return `[Story Engine] Current in-world date and time, from the last HUD: ${hud.date} - ${hud.time}. ` +
-        `Last HUD: ${renderHud(hud, format)}. ` +
-        'Advance from this when you write the next HUD.';
-}

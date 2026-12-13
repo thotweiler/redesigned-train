@@ -3,7 +3,7 @@
 
 import { defaultRng } from '../core/util.js';
 
-export const EXTENSION_VERSION = '0.4.1';
+export const EXTENSION_VERSION = '0.4.2';
 export const SETTINGS_KEY = 'story_engine';
 export const PROMPT_KEY = 'story_engine';
 
@@ -152,7 +152,18 @@ export function createHost({ getPersonaKey, stVersion }) {
             const s = getSettings();
             ctx().setExtensionPrompt(PROMPT_KEY, text, Number(s.position), Number(s.depth), false, Number(s.role));
         },
-        countTokens: (text) => ctx().getTokenCountAsync(text),
+        // I-8, I-13: the tokens of the text itself. For Chat Completion, SillyTavern counts an extension's
+        // string as a whole chat message (tokenizers.js:457, counterWrapperOpenAIAsync), and with a
+        // tiktoken model the server adds 3 per message plus 3 padding (src/endpoints/tokenizers.js
+        // openai/count), so "Monday" counts as 7. That overhead is the same for every string: it is
+        // measured on "a" (one token) and taken off (docs/sillytavern-notes.md §19).
+        countTokens: async (text) => {
+            const c = ctx();
+            const n = await c.getTokenCountAsync(text);
+            if (!n) return 0;
+            const overhead = Math.max(0, (await c.getTokenCountAsync('a')) - 1);
+            return Math.max(1, n - overhead);
+        },
         getSettings,
         rng: defaultRng(),
         versions: () => ({ extension: EXTENSION_VERSION, sillyTavern: stVersion() }),

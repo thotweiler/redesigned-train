@@ -79,7 +79,10 @@ export function createPanel(engine, display = null) {
     const status = el('div', { class: 'se-status' });
     const charBox = el('div', { class: 'se-characters' });
     const hudBox = el('div', { class: 'se-hud' });
-    const injectBox = el('pre', { class: 'se-inject' });
+    const injectBox = el('pre', { class: 'se-inject', id: 'story_engine_inject_now' });
+    // C-R11: the exact injection any reply was written with, tokens per module, and what was left out.
+    const replyInjectSelect = el('select', { class: 'text_pole', id: 'story_engine_inject_reply', onchange: () => renderReplyInjection() });
+    const replyInjectBox = el('div', { class: 'se-reply-inject', id: 'story_engine_inject_record' });
     const logBox = el('div', { class: 'se-log' });
     const charSelect = el('select', { class: 'text_pole se-char-select' });
     const rulesRow = el('div', { class: 'se-row se-rules-row' });
@@ -512,14 +515,18 @@ export function createPanel(engine, display = null) {
             el('div', { class: 'se-dim', text: 'Rules for this character (fixed, changeable, change-event only). The chat\'s rules win.' }),
             rulesRow),
         section('Profiles file (characters, spaces, items)', npcText, npcBtn,
-            el('label', { class: 'se-row' }, 'Load a profiles file: ', npcFile),
+            el('label', { class: 'se-row' }, 'Load character, space or item profiles: ', npcFile),
             profilesResult,
             diffBox),
-        section('What the narrator gets', injectBox),
+        section('What the narrator gets',
+            el('div', { class: 'se-dim', text: 'Next reply (as it stands now):' }),
+            injectBox,
+            el('label', { class: 'se-row' }, 'What a reply was written with: ', replyInjectSelect),
+            replyInjectBox),
         section('Change log (newest first)', logBox),
         el('details', { class: 'se-testing' },
             el('summary', { text: 'Testing' }),
-            switchRow(testToggle, 'Test tools for this chat: type "#roll Name" in a message; a height line goes in the prompt'),
+            switchRow(testToggle, 'Test tools for this chat: type "#roll Name" in a message'),
             el('div', { class: 'se-row' }, el('span', { text: 'Traits that can change through change events in this chat: ' }), eventFields, eventFieldsBtn),
             eventFieldsNow,
             el('div', { class: 'se-row' }, testName, testAdd)),
@@ -527,6 +534,19 @@ export function createPanel(engine, display = null) {
 
     const host = document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings');
     host?.append(root);
+
+    function renderReplyInjection() {
+        const id = replyInjectSelect.value;
+        const rec = id === '' ? null : engine.injectionOf(Number(id));
+        if (!rec) { replyInjectBox.replaceChildren(); return; }
+        const parts = Object.entries(rec.byModule ?? {}).map(([m, n]) => `${m} ${n}`).join(', ');
+        replyInjectBox.replaceChildren(...[
+            el('div', { class: 'se-dim', text: `${rec.tokens} of ${rec.cap} tokens${parts ? ` (${parts})` : ''}.` }),
+            el('pre', { class: 'se-inject', text: rec.text || '(nothing was sent)' }),
+            rec.dropped.length ? el('div', { class: 'se-warn', text: `Left out to stay under the cap: ${rec.dropped.map(d => d.text).join(' | ')}` }) : null,
+            rec.refused.length ? el('div', { class: 'se-warn', text: `Left out by the line checks: ${rec.refused.map(x => x.why).join(' | ')}` }) : null,
+        ].filter(Boolean));
+    }
 
     function render() {
         const r = engine.stateNow();
@@ -623,6 +643,13 @@ export function createPanel(engine, display = null) {
         renderSpaces(here);
 
         injectBox.textContent = inj.text || '(nothing)';
+        const records = engine.injectionRecords();
+        const keepReply = replyInjectSelect.value;
+        replyInjectSelect.replaceChildren(
+            el('option', { value: '', text: records.length ? 'choose a reply…' : 'no reply has a stored injection yet' }),
+            ...records.map(x => el('option', { value: String(x.mesId), text: `reply #${x.mesId}${x.swipe ? ` (swipe ${x.swipe + 1})` : ''}` })));
+        replyInjectSelect.value = records.some(x => String(x.mesId) === keepReply) ? keepReply : (records.length ? String(records.at(-1).mesId) : '');
+        renderReplyInjection();
 
         // log
         const entries = r.log.slice(-LOG_LIMIT).reverse();

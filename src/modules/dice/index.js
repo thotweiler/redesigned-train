@@ -16,7 +16,6 @@ import { findModifier, valuesForTraitDisplay } from '../../core/cast/load.js';
 import { rollCharacter } from '../../core/cast/roll.js';
 import { checkRequest, requestMenu } from './requests.js';
 
-export const ARRIVAL_PRIORITY = { basics: 800, details: 400 };
 
 export const diceModule = {
     id: 'dice',
@@ -31,6 +30,7 @@ export const diceModule = {
     requestMenu: (cast) => requestMenu(cast),
     rollFor: (ctx, c, kind, bounds) => rollFor(ctx, c, kind, bounds),
     arrivalSheet: (cast, ch, body, opts) => arrivalSheet(cast, ch, body, opts),
+    arrivalLines: (sheet) => arrivalLines(sheet),
 
     /** Turn the queued panel requests into new characters and roll requests on this message. */
     readMessage(text, ctx) {
@@ -109,7 +109,10 @@ export const diceModule = {
         return out;
     },
 
-    /** Arrival sheets: only while the reply that holds the roll is being written. */
+    /**
+     * Arrival notes (D-12a, D-12b): only while the reply that holds the roll is being written. Each new
+     * character gets an LF-4 line (an LF-6 line when promoted) and an LF-5 line for its details.
+     */
     inject(state, ctx) {
         const rs = ctx.pendingRollSet;
         if (!rs || !ctx.cast) return [];
@@ -120,14 +123,14 @@ export const diceModule = {
         }
         const promotedIds = new Set(rs.changes.filter(c => c.data?.promoted).map(c => c.data.char));
         const lines = [];
-        order.forEach((id, i) => {
+        for (const id of order) {
             const ch = state.roster.characters[id];
-            if (!ch) return;
+            if (!ch) continue;
             const body = ctx.registry?.derive?.(ch, { cast: ctx.cast, snapshots: ctx.snapshots })?.scale ?? null;
-            const sheet = arrivalSheet(ctx.cast, ch, body, { promoted: promotedIds.has(id) });
-            if (sheet.basics) lines.push({ text: sheet.basics, priority: ARRIVAL_PRIORITY.basics - i / 100 });
-            if (sheet.details) lines.push({ text: sheet.details, priority: ARRIVAL_PRIORITY.details - i / 100 });
-        });
+            for (const l of arrivalLines(arrivalSheet(ctx.cast, ch, body, { promoted: promotedIds.has(id) }))) {
+                lines.push({ ...l, names: [id], changedAt: ctx.replyIdx ?? null });
+            }
+        }
         return lines;
     },
 };
@@ -265,27 +268,52 @@ function takenInChat(state, selfId, earlier = []) {
  * Trait order and which line a trait goes in come from the cast (`narrator`).
  */
 export function arrivalSheet(cast, ch, body, { promoted = false } = {}) {
-    const kindName = cast.kinds[ch.castRef?.kind]?.name ?? null;
-    const basics = [];
-    const details = [];
+    // A rolled character always has a character kind; the dice use the cast's first one when none is named.
+    const kindId = ch.castRef?.kind ?? Object.keys(cast.kinds)[0] ?? null;
+    const kindName = cast.kinds[kindId]?.name ?? kindId;
+    const shown = [];
     for (const t of Object.values(cast.traits)) {
         if (t.key === 'name' || t.type === 'hidden' || !t.narrator) continue;
         const f = ch.fields[t.key];
         if (!f || f.value === undefined || f.value === null || f.value === '' || (Array.isArray(f.value) && !f.value.length)) continue;
         const text = valueText(cast, t, f);
-        if (!text) continue;
-        (t.narrator === 'basics' ? basics : details).push(`${t.label}: ${text}`);
-        if (t.key === 'weight' && body?.height) basics.push(`height: ${Math.round(body.height)} cm`);
+        if (text) shown.push({ t, text });
     }
-    if (body?.height && !cast.traits.weight?.narrator && !basics.some(b => b.startsWith('height:'))) basics.push(`height: ${Math.round(body.height)} cm`);
-    const head = promoted
-        ? '[Story Engine] Promoted (now a full character; these facts are fixed; keep what the story already said)'
-        : '[Story Engine] New arrival (rolled; these facts are fixed; introduce them naturally)';
-    const who = `${ch.name}${kindName ? `, ${kindName.toLowerCase()}` : ''}`;
-    return {
-        basics: `${head}: ${who}. ${basics.join('; ')}${basics.length ? '.' : ''}`.trim(),
-        details: details.length ? `[Story Engine] ${ch.name}, details: ${details.join('; ')}.` : null,
+    // One value per label (I-6): a height trait the character has beats the body math's height.
+    const used = new Set();
+    const basics = [];
+    const details = [];
+    const add = (list, label, value) => {
+        const key = String(label).toLowerCase();
+        if (used.has(key)) return;
+        used.add(key);
+        list.push([label, value]);
     };
+    const hasHeight = shown.some(x => String(x.t.label).toLowerCase() === 'height');
+    const height = body?.height && !hasHeight ? `${Math.round(body.height)} cm` : null;
+    for (const { t, text } of shown) {
+        add(t.narrator === 'basics' ? basics : details, t.label, text);
+        if (t.key === 'weight' && height) add(basics, 'height', height);
+    }
+    if (height && !cast.traits.weight?.narrator) add(basics, 'height', height);
+    return { name: ch.name, kind: kindName ? String(kindName).toLowerCase() : null, promoted, basics, details };
+}
+
+/**
+ * The structured arrival lines for one sheet (D-12b): LF-4 (LF-6 when promoted) with the basics, then
+ * LF-5 with the details. A sheet with no basics puts its details in the first line.
+ */
+export function arrivalLines(sheet) {
+    const first = sheet.basics.length ? sheet.basics : sheet.details;
+    const rest = sheet.basics.length ? sheet.details : [];
+    const out = [];
+    if (first.length) {
+        out.push(sheet.promoted
+            ? { format: 'LF-6', module: 'dice', slots: { name: sheet.name, pairs: first } }
+            : { format: 'LF-4', module: 'dice', slots: { name: sheet.name, kind: sheet.kind, pairs: first } });
+    }
+    if (rest.length) out.push({ format: 'LF-5', module: 'dice', slots: { name: sheet.name, pairs: rest } });
+    return out;
 }
 
 function valueText(cast, t, f) {

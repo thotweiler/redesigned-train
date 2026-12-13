@@ -28,6 +28,7 @@ export const KEY_TURNS = 'story_engine';
 export const KEY_READ = 'story_engine_read';
 export const KEY_ROLLS = 'story_engine_rolls';
 export const KEY_HUD = 'story_engine_hud';
+export const KEY_INJECTION = 'story_engine_injection';
 export const KEY_HEADER = 'story_engine';
 export const RECORD_VERSION = 1;
 
@@ -189,6 +190,29 @@ export function setRollSet(msg, rollSet) {
     msg.extra[KEY_ROLLS] = rollSet;
 }
 
+/**
+ * The injection a reply was written with (ST-11, C-R11), stored per swipe. The record names its swipe,
+ * so one SillyTavern copies onto a new swipe is never shown for it.
+ */
+export function getInjectionRecord(msg) {
+    const r = msg?.extra?.[KEY_INJECTION];
+    return r && typeof r.text === 'string' && Number(r.swipe ?? 0) === Number(msg.swipe_id ?? 0) ? r : null;
+}
+
+export function setInjectionRecord(msg, record) {
+    if (!msg.extra || typeof msg.extra !== 'object') msg.extra = {};
+    msg.extra[KEY_INJECTION] = { ...record, swipe: Number(msg.swipe_id ?? 0) };
+}
+
+/** Remove a reply's injection record (a new swipe is starting). */
+export function stripInjectionRecord(msg) {
+    if (msg?.extra && KEY_INJECTION in msg.extra) {
+        delete msg.extra[KEY_INJECTION];
+        return true;
+    }
+    return false;
+}
+
 /** Remove a roll set from a reply (a new swipe is starting; ST would otherwise copy it over). */
 export function stripRollSet(msg) {
     if (msg?.extra && KEY_ROLLS in msg.extra) {
@@ -247,7 +271,7 @@ export function hudReadingFor(msg, format = HUD_FORMAT) {
         }
     }
     const r = readHud(text, format);
-    return { v: RECORD_VERSION, format: format.version, print, found: r.found, ok: r.ok, onFirstLine: r.onFirstLine, line: r.line, values: r.values, problems: r.problems, stored: false };
+    return { v: RECORD_VERSION, format: format.version, print, found: r.found, ok: r.ok, onFirstLine: r.onFirstLine, ...(r.injectionEcho ? { injectionEcho: true } : {}), line: r.line, values: r.values, problems: r.problems, stored: false };
 }
 
 /**

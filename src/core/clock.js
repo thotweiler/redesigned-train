@@ -136,6 +136,10 @@ export function deriveClock(replies, setting, { skips = new Map() } = {}) {
             season: seasonOf(calendar, c.date),
             timeOfDay: timeOfDayOf(times, c.minute),
             text: clockText(calendar, c),
+            // For the [Time] line (LF-1): the weekday the calendar gives the date, and the date written
+            // without commas ("September 2 2024").
+            weekday: calendar.weekdays[weekdayOf(calendar, c.date)]?.name ?? null,
+            dateText: `${calendar.months[c.date.month].name} ${c.date.day} ${c.date.year}`,
         };
         if (prev && elapsed !== null) {
             const skipped = skips.get(index) ?? 0;
