@@ -12,14 +12,14 @@ const ctx = () => globalThis.SillyTavern.getContext();
 
 export function installDisplay(engine) {
     const otherCharacters = () => {
-        const state = engine.last?.state;
+        const state = engine.stateNow()?.state;
         if (!state) return [];
         return Object.values(state.roster.characters).filter(c => c.madeFrom !== 'persona');
     };
     const formatter = createDisplayFormatter({
         getSettings: () => getSettings().display,
         getCharacters: otherCharacters,
-        getReading: (id) => engine.last?.hudReadings?.get(id) ?? null,
+        getReading: (id) => engine.hudReadingOf(id),
     });
 
     const mf = ctx().messageFormatter;

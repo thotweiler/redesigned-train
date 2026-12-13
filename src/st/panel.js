@@ -1,10 +1,9 @@
-// The state and log panel, in SillyTavern's Extensions drawer.
+// The state and log panel, in SillyTavern's Extensions drawer: a test harness (REQUIREMENTS.md M-2).
+// It calls only the engine's API (src/core/api.js lists it) and imports nothing from src/core, so a new
+// front end can replace it without touching the engine (test/api.test.js checks both).
 // Built with DOM calls and textContent only: chat text never becomes HTML.
 
-import { formatValue, parseMeasurement } from '../core/fields.js';
 import { getSettings } from './host.js';
-import { MADE_FROM_LABEL } from '../core/roster.js';
-import { characterCoreInputs } from '../core/core-inputs.js';
 
 const LOG_LIMIT = 300;
 
@@ -68,7 +67,7 @@ function section(title, ...body) {
     return el('div', { class: 'se-section' }, el('div', { class: 'se-section-title', text: title }), ...body);
 }
 
-export function createPanel(engine, registry, display = null) {
+export function createPanel(engine, display = null) {
     const root = el('div', { class: 'story-engine-settings', id: 'story_engine_panel' });
     const content = el('div', { class: 'inline-drawer-content' });
     root.append(el('div', { class: 'inline-drawer' },
@@ -133,17 +132,9 @@ export function createPanel(engine, registry, display = null) {
         el('option', { value: 'event', text: 'Change event (in-story)' }));
     const causeInput = el('input', { class: 'text_pole', placeholder: 'cause (change events only)' });
     const applyEdit = el('div', { class: 'menu_button', onclick: async () => {
-        const char = charSelect.value;
-        const field = fieldInput.value.trim();
-        const raw = valueInput.value.trim();
-        if (!char || !field || !raw) return toast('warning', 'Pick a character, a trait and a value.');
-        const m = parseMeasurement(raw);
-        const data = { char, field, value: m ? m.value : raw };
-        if (m) Object.assign(data, { unit: m.unit, metric: m.metric, metricUnit: m.metricUnit });
-        if (modeSelect.value === 'event') data.cause = causeInput.value.trim();
         // Reports on THIS change (the log is in chat order, so its newest entry may be another one).
         // A refused change is not kept.
-        const res = await engine.handEdit({ module: 'roster', type: modeSelect.value === 'event' ? 'field.changeEvent' : 'field.set', data });
+        const res = await engine.editTrait({ char: charSelect.value, field: fieldInput.value.trim(), value: valueInput.value, mode: modeSelect.value, cause: causeInput.value });
         if (res.ok) toast('success', 'Saved. It is pinned to your latest message.');
         else toast('warning', `Not changed. ${res.reason ?? ''}`.trim());
     } }, 'Apply');
@@ -161,7 +152,7 @@ export function createPanel(engine, registry, display = null) {
             r.added || !(r.unchanged || r.diffs.length || r.spaces || r.items) ? `${n(r.added, 'new character')}` : null,
             r.unchanged ? `${n(r.unchanged, 'character')} unchanged` : null,
             r.diffs.length ? `${n(r.diffs.length, 'character')} changed in the file (choose below)` : null,
-            r.spaces ? `${n(r.spaces, 'space')} kept` : null,
+            r.spaces ? `${n(r.spaces, 'space')} kept${r.librarySpaces ? `, in the setting's library (${r.library})` : ''}` : null,
             r.items ? `${n(r.items, 'item')} kept` : null,
         ].filter(Boolean);
         const head = r.ok ? `${from}: ${parts.join(', ')}.` : `${from}: nothing loaded.`;
@@ -207,13 +198,14 @@ export function createPanel(engine, registry, display = null) {
             el('div', { text: r.ok ? `${r.name} ${r.replaced ? 'updated' : 'installed'}${list.length ? ` with ${list.length} warning${list.length === 1 ? '' : 's'}` : ''}.` : `Not installed: ${r.refused}` }),
             ...[...list, ...cmpLines].slice(0, 60).map(p => el('div', { class: `se-problem se-${p.level}`, text: `${p.level === 'error' ? 'Error' : p.level === 'warn' ? 'Warning' : 'Note'}${p.where ? ` (${p.where})` : ''}: ${p.text}` })));
         if (!r.ok) return toast('error', `Not installed: ${r.refused}`);
-        toast('success', `${r.name} ${r.replaced ? 'updated' : 'installed'}.${engine.chatSetting?.id === r.id ? '' : ' Choose it below to use it in this chat.'}`);
+        toast('success', `${r.name} ${r.replaced ? 'updated' : 'installed'}.${engine.settingInfo()?.id === r.id ? '' : ' Choose it below to use it in this chat.'}`);
         settingSelect.value = r.id;
     });
     const useSettingBtn = el('div', { class: 'menu_button', id: 'story_engine_setting_use', onclick: async () => {
         const r = await engine.chooseSetting(settingSelect.value || null);
         if (!r.ok) return toast('error', r.refused);
-        toast('success', engine.chatSetting ? `This chat now uses ${engine.chatSetting.name}.` : 'This chat now uses no setting file (the built-in default setting).');
+        const cs = engine.settingInfo();
+        toast('success', cs ? `This chat now uses ${cs.name}.` : 'This chat now uses no setting file (the built-in default setting).');
     } }, 'Use in this chat');
     let removeSettingArmed = null;
     const removeSettingBtn = el('div', { class: 'menu_button', onclick: async () => {
@@ -256,14 +248,14 @@ export function createPanel(engine, registry, display = null) {
         }
         const warns = r.problems.filter(p => p.level === 'warn').length;
         showProblems(warns ? `${r.name} installed with ${warns} warning${warns === 1 ? '' : 's'}:` : '', r.problems);
-        toast('success', `${r.name} ${r.replaced ? 'updated' : 'installed'}.${engine.chatCast?.id === r.id ? '' : ' Choose it below to use it in this chat.'}`);
+        toast('success', `${r.name} ${r.replaced ? 'updated' : 'installed'}.${engine.castInfo()?.id === r.id ? '' : ' Choose it below to use it in this chat.'}`);
         castSelect.value = r.id;
     });
     const useCastBtn = el('div', { class: 'menu_button', id: 'story_engine_cast_use', onclick: async () => {
         if (!castSelect.value) return toast('warning', 'Import a cast file first.');
         const r = await engine.chooseCast(castSelect.value);
         if (!r.ok) return toast('error', r.refused);
-        toast('success', `This chat now uses ${engine.chatCast.name}.`);
+        toast('success', `This chat now uses ${engine.castInfo()?.name}.`);
     } }, 'Use in this chat');
     let removeArmed = null;
     const removeCastBtn = el('div', { class: 'menu_button', onclick: async () => {
@@ -300,27 +292,19 @@ export function createPanel(engine, registry, display = null) {
         askTraits.replaceChildren(el('div', { class: cls, text }));
     };
     const buildAskForm = () => {
-        const cc = engine.chatCast;
-        const cast = cc?.cast;
-        const dice = registry.get('dice');
-        const key = cast && dice ? `cast:${cc.hash}` : `none:${cc?.id ?? ''}:${cc?.refused ?? ''}:${Boolean(dice)}`;
-        if (askMenuFor === key && (!cast || askKind.options.length)) return;
+        const m = engine.requestMenu();
+        const key = m.key;
+        if (askMenuFor === key && (!m.ok || askKind.options.length)) return;
         askMenuFor = undefined;
         askInputs = [];
-        if (!dice) {
-            askNote('The dice module isn\'t installed, so there is nothing to ask for.');
-            askMenuFor = key;
+        if (!m.ok) {
+            askNote(m.reason, m.error ? 'se-warn' : 'se-dim');
+            if (!m.error) askMenuFor = key;
             return;
         }
-        if (!cast) {
-            askNote(cc?.refused
-                ? `This chat's cast can't be used, so there is nothing to ask for yet: ${cc.refused}`
-                : 'This chat has no cast yet, so there is nothing to ask for. Under Cast file, choose a cast and click "Use in this chat".');
-            askMenuFor = key;
-            return;
-        }
+        const cc = { name: m.castName };
         try {
-            const menu = dice.requestMenu(cast);
+            const menu = m.menu;
             askKind.replaceChildren(...menu.kinds.map(k => el('option', { value: k.id, text: k.name })));
             askGroup.replaceChildren(el('option', { value: '', text: 'no group' }), ...menu.groups.map(g => el('option', { value: g.id, text: `${g.id} (${g.count[0]}-${g.count[1]})` })));
             askWords.placeholder = menu.aliases.length ? `shortcut words (optional, e.g. ${menu.aliases.slice(0, 3).join(', ')})` : 'shortcut words (none in this cast)';
@@ -411,12 +395,87 @@ export function createPanel(engine, registry, display = null) {
     } }, 'Save');
     const testName = el('input', { class: 'text_pole', placeholder: 'test character name' });
     const testAdd = el('div', { class: 'menu_button', onclick: async () => {
-        const name = testName.value.trim();
-        if (!name) return;
-        const id = `c_${Math.random().toString(36).slice(2, 8)}`;
-        await engine.handChanges([{ module: 'roster', type: 'character.create', data: { id, name, madeFrom: 'invented', origin: { how: 'by-hand' }, src: 'you', fields: {} } }]);
-        testName.value = '';
+        const r = await engine.addTestCharacter(testName.value);
+        if (r.ok) testName.value = '';
     } }, 'Add');
+
+    // --- Spaces (v0.4.1) -----------------------------------------------------------------------
+    // The scene's space from the HUD Location (SP-3 to SP-5), a space kind pick (SP-4), Save to setting
+    // (SP-8) and the setting's library (SP-14). Everything goes through the engine.
+    const spaceBox = el('div', { class: 'se-space', id: 'story_engine_space' });
+    const pickKind = el('select', { class: 'text_pole', id: 'story_engine_space_kind' });
+    const pickFor = el('select', { class: 'text_pole', id: 'story_engine_space_for' });
+    const pickBtn = el('div', { class: 'menu_button', id: 'story_engine_space_pick', onclick: async () => {
+        const v = pickFor.value;
+        const res = await engine.pickSpaceKind({ spaceKind: pickKind.value, builtFor: v.startsWith('owner:') ? 'owner' : (v || undefined), ownerId: v.startsWith('owner:') ? v.slice(6) : null });
+        toast(res.ok ? 'success' : 'warning', res.ok ? 'Space kind picked. It is pinned to your latest message; undo it in the log.' : `Not picked. ${res.reason ?? ''}`.trim());
+    } }, 'Pick');
+    const pickRow = el('div', { class: 'se-row se-space-pick' }, pickKind, pickFor, pickBtn);
+    const saveSpaceBtn = el('div', { class: 'menu_button', id: 'story_engine_space_save', onclick: async () => {
+        const key = saveSpaceBtn.dataset.key;
+        if (!key) return;
+        const res = await engine.saveSpaceToLibrary(key);
+        toast(res.ok ? 'success' : 'warning', res.ok ? `${res.name} saved to the setting's library (${res.file}). Every chat of this setting finds it.` : `Not saved. ${res.reason ?? ''}`.trim());
+    } }, 'Save to setting');
+    const improvisedBox = el('div', { class: 'se-improvised', id: 'story_engine_improvised' });
+    const libraryBox = el('div', { class: 'se-library', id: 'story_engine_library' });
+    const exportBtn = el('div', { class: 'menu_button', id: 'story_engine_library_export', onclick: () => {
+        const { fileName, text } = engine.exportLibraryText();
+        const a = el('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/plain' })), download: fileName });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        toast('success', `Library exported as ${fileName}: a profiles file.`);
+    } }, 'Export library as a profiles file');
+    const spaceDetails = (v) => (v ? el('div', { class: 'se-space-details' },
+        ...v.inputs.map(i => el('div', { class: 'se-dim', text: `${i.label}: ${i.value}${i.how && i.how !== 'given' ? ` (${i.how})` : ''}` })),
+        el('div', { class: 'se-dim se-space-outputs', text: v.outputs.text }),
+        v.scale ? el('div', { class: 'se-dim', text: v.scale }) : null,
+        ...v.derived.map(d => el('div', { class: 'se-dim', text: `derived: ${d}` })),
+        ...v.accommodations.map(a => el('div', { class: 'se-dim', text: `accommodation: ${a}` })),
+        ...v.accommodationNotes.map(a => el('div', { class: 'se-warn', text: a })),
+        v.open.length ? el('div', { class: 'se-dim', text: `open fields: ${v.open.map(o => `${o.field} ${o.value}${o.how === 'rolled' ? ' 🎲' : ''}`).join(' · ')}` }) : null) : null);
+    const renderSpaces = (here) => {
+        const regionText = here.region ? ` · region ${here.region.name} (${{ space: 'the space\'s own', named: 'named in the Location', previous: 'the previous space\'s', default: 'the default region' }[here.region.how] ?? here.region.how})` : '';
+        const head = here.status === 'space'
+            ? `Current space: ${here.name} (${here.ref?.type === 'library' ? 'library space' : `improvised${here.space?.spaceKind ? `, ${here.space.spaceKind.name}` : ''}`})${regionText}${here.carried ? ' · carried: the last reply has no HUD' : ''}`
+            : here.status === 'waiting'
+                ? `Waiting for your pick: which space kind is "${here.location}"?${regionText}`
+                : here.status === 'building' ? `Building "${here.location}"…${regionText}` : 'No current space: no HUD yet.';
+        spaceBox.replaceChildren(el('div', { class: here.status === 'waiting' ? 'se-warn' : '' , text: head }),
+            here.how ? el('div', { class: 'se-dim', text: here.how }) : null,
+            spaceDetails(here.space));
+        // the pick form: for a place waiting for a pick, or to change an improvised place's space kind
+        pickRow.style.display = here.canPick ? '' : 'none';
+        if (here.canPick) {
+            const kinds = engine.spaceKindList();
+            const keepK = pickKind.value;
+            pickKind.replaceChildren(...kinds.map(k => el('option', { value: k.id, text: `${k.name}${k.outdoor ? ' (outdoors)' : ''}` })));
+            pickKind.value = kinds.some(k => k.id === keepK) ? keepK : (here.pick?.spaceKind ?? here.space?.spaceKind?.id ?? kinds[0]?.id ?? '');
+            const keepF = pickFor.value;
+            const sizes = engine.sizeClassList();
+            const owners = engine.ownerChoices();
+            pickFor.replaceChildren(el('option', { value: '', text: 'built for: the space kind\'s size class' }),
+                ...sizes.map(c => el('option', { value: c.id, text: `built for: ${c.name} (${c.reference.toLocaleString('en-US')} lb)` })),
+                ...owners.map(o => el('option', { value: `owner:${o.id}`, text: `built for its owner: ${o.name} (${Math.round(o.weight).toLocaleString('en-US')} lb)` })));
+            if ([...pickFor.options].some(o => o.value === keepF)) pickFor.value = keepF;
+            pickBtn.textContent = here.status === 'waiting' ? 'Pick' : 'Change space kind';
+        }
+        saveSpaceBtn.style.display = here.canSave ? '' : 'none';
+        saveSpaceBtn.dataset.key = here.canSave ? here.key : '';
+        const imps = engine.improvisedSpaces();
+        improvisedBox.replaceChildren(el('div', { class: 'se-dim', text: imps.length ? `Improvised in this chat (${imps.length}):` : 'No improvised places in this chat yet.' }),
+            ...imps.map(i => el('div', { class: 'se-improvised-item', 'data-key': i.key },
+                `${i.name}: ${i.spaceKind.name}, ${i.region}, first at reply #${i.firstAt}${i.status !== 'built' ? ` (${i.status})` : ''} `,
+                i.status === 'built' ? el('span', { class: 'se-link', text: 'save to setting', onclick: async () => {
+                    const res = await engine.saveSpaceToLibrary(i.key);
+                    toast(res.ok ? 'success' : 'warning', res.ok ? `${res.name} saved to the setting's library.` : `Not saved. ${res.reason ?? ''}`.trim());
+                } }) : null)));
+        const lib = engine.librarySpaces();
+        libraryBox.replaceChildren(el('div', { class: 'se-dim', text: `Library of ${lib.settingId} (${lib.file}): ${lib.spaces.length} space${lib.spaces.length === 1 ? '' : 's'}.` }),
+            ...lib.problems.map(p => el('div', { class: 'se-warn', text: p })),
+            el('div', { class: 'se-dim', text: lib.spaces.map(x => x.name).join(', ') }));
+    };
 
     content.append(
         status,
@@ -445,6 +504,7 @@ export function createPanel(engine, registry, display = null) {
             queueBox),
         section('Characters', charBox),
         section('HUD (read from the narrator\'s replies)', hudBox),
+        section('Spaces', spaceBox, pickRow, saveSpaceBtn, improvisedBox, libraryBox, exportBtn),
         section('Edit a trait',
             el('div', { class: 'se-row' }, charSelect, fieldInput),
             el('div', { class: 'se-row' }, valueInput, modeSelect),
@@ -469,18 +529,22 @@ export function createPanel(engine, registry, display = null) {
     host?.append(root);
 
     function render() {
-        const r = engine.last;
+        const r = engine.stateNow();
         if (!r) return;
-        const chars = Object.values(r.state.roster.characters);
-        const inj = engine.lastInjection;
+        const chars = engine.characterViews();
+        const inj = engine.injectionNow();
         const hud = r.state.hud;
-        status.textContent = `${chars.length} character${chars.length === 1 ? '' : 's'} · ` +
+        const clock = engine.clock();
+        const here = engine.spaceNow();
+        status.replaceChildren(`${chars.length} character${chars.length === 1 ? '' : 's'} · ` +
             `${hud ? `${hud.date} - ${hud.time}` : 'no HUD yet'} · ` +
-            `injected ${inj.tokens}/${getSettings().tokenCap} tokens${inj.dropped.length ? `, ${inj.dropped.length} line(s) left out` : ''}`;
+            `${here.status === 'space' ? here.name : here.status === 'waiting' ? 'space: waiting for your pick' : here.status === 'building' ? 'space: being built' : 'no space yet'} · ` +
+            `injected ${inj.tokens}/${getSettings().tokenCap} tokens${inj.dropped.length ? `, ${inj.dropped.length} line(s) left out` : ''}`,
+        clock.problems.length ? el('span', { class: 'se-badge se-time-badge', id: 'story_engine_time_badge', text: ` ⚠ ${clock.problems.length} time problem${clock.problems.length === 1 ? '' : 's'}` }) : null);
 
         // cast file
-        const cc = engine.chatCast;
-        const installed = engine.casts?.list() ?? [];
+        const cc = engine.castInfo();
+        const installed = engine.castFileList();
         const keepCast = castSelect.value;
         castSelect.replaceChildren(el('option', { value: '', text: installed.length ? 'installed casts…' : 'no casts installed' }),
             ...installed.map(x => el('option', { value: x.id, text: `${x.name}${x.edition ? ` (${x.edition})` : ''}` })));
@@ -493,8 +557,8 @@ export function createPanel(engine, registry, display = null) {
         buildAskForm();
 
         // setting file
-        const cs = engine.chatSetting;
-        const settingsInstalled = engine.settingFiles?.list() ?? [];
+        const cs = engine.settingInfo();
+        const settingsInstalled = engine.settingFileList();
         const keepSetting = settingSelect.value;
         settingSelect.replaceChildren(el('option', { value: '', text: 'none (built-in default setting)' }),
             ...settingsInstalled.map(x => el('option', { value: x.id, text: `${x.name}${x.edition ? ` (${x.edition})` : ''}` })));
@@ -533,24 +597,30 @@ export function createPanel(engine, registry, display = null) {
             ...queue.map(q => el('div', { class: 'se-queue-item' },
                 q.what === 'promote'
                     ? `Promote ${q.name}`
-                    : `${q.count} × ${engine.chatCast?.cast?.kinds[q.kind]?.name ?? q.kind}${q.group ? ` (${q.group})` : ''}`,
+                    : `${q.count} × ${cc?.kinds?.[q.kind] ?? q.kind}${q.group ? ` (${q.group})` : ''}`,
                 Object.keys(q.specifics ?? {}).length ? el('span', { class: 'se-dim', text: ` ${Object.entries(q.specifics).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${[].concat(v).join(', ')}`).join('; ')}` }) : null,
                 el('span', { class: 'se-link', text: ' remove', onclick: () => engine.removeQueued(q.id) }))),
         ] : []));
 
         // characters
-        charBox.replaceChildren(...(chars.length ? chars.map(c => characterRow(c, r)) : [el('div', { class: 'se-dim', text: 'Nobody yet.' })]));
+        charBox.replaceChildren(...(chars.length ? chars.map(c => characterRow(c)) : [el('div', { class: 'se-dim', text: 'Nobody yet.' })]));
 
         // character picker (keep selection)
         const keep = charSelect.value;
         charSelect.replaceChildren(el('option', { value: '', text: 'character…' }), ...chars.map(c => el('option', { value: c.id, text: c.name })));
         if (chars.some(c => c.id === keep)) charSelect.value = keep;
 
-        // HUD
+        // HUD and the in-world clock (ST-7, P-7c, P-9)
         hudBox.replaceChildren(hud
             ? el('div', {}, `${hud.date} - ${hud.time} | ${hud.location} | ${hud.season} | ${hud.weather} | ${hud.temperature}`,
                 el('span', { class: 'se-dim', text: hud.carried ? `  (carried forward from reply #${hud.fromMessage})` : `  (reply #${hud.fromMessage})` }))
-            : el('div', { class: 'se-dim', text: 'No HUD read yet.' }));
+            : el('div', { class: 'se-dim', text: 'No HUD read yet.' }),
+        clock.now
+            ? el('div', { id: 'story_engine_clock' }, `In-world clock: ${clock.now.text} · season ${clock.now.season ?? 'none'} (from the calendar) · ${clock.now.timeOfDay ?? 'no time of day'}`,
+                el('span', { class: 'se-dim', text: clock.now.elapsedText !== null ? `  (${clock.now.elapsedMinutes < 0 ? 'went back' : 'since the reply before'}: ${clock.now.elapsedText})` : '' }))
+            : null,
+        ...clock.problems.map(p => el('div', { class: 'se-problem se-warn se-time-problem', text: `⚠ ${p.text}` })));
+        renderSpaces(here);
 
         injectBox.textContent = inj.text || '(nothing)';
 
@@ -574,6 +644,7 @@ export function createPanel(engine, registry, display = null) {
 
         // testing toggle and change-event traits reflect this chat's settings
         testToggle.checked = engine.enabledIds().has('test');
+        void r;
         const ruleFields = Object.entries(engine.chatSettings().fieldRules?.fields ?? {}).filter(([, r]) => r?.event).map(([k]) => k.replace(/_/g, ' '));
         eventFieldsNow.textContent = ruleFields.length
             ? `Saved for this chat: ${ruleFields.join(', ')}.`
@@ -581,47 +652,34 @@ export function createPanel(engine, registry, display = null) {
     }
 
     /** One character: traits, worked-out body sizes, and what you can do with them. */
-    function characterRow(c, r) {
-        const traits = Object.entries(c.fields)
-            .filter(([k]) => k !== 'body_variation')
-            .map(([k, f]) => `${k.replace(/_/g, ' ')}: ${formatValue(f)}${f.src === 'roll' ? ' 🎲' : ''}${f.parts ? ' (+🎲)' : ''}`).join(' · ');
-        const label = MADE_FROM_LABEL[c.madeFrom] ?? c.madeFrom;
-        const present = r.state.scene.present.includes(c.id) ? ' (present)' : '';
-        const body = engine.deriveFor(c.id).scale;
-        const bodyText = body?.ok
-            ? `${body.planName}: ${Object.entries(body.dims).map(([k, v]) => `${k.replace(/_/g, ' ')} ${Math.round(v)} cm`).join(', ')}${body.estimated ? ' (from written sizes)' : ''}`
-            : null;
-        const cast = engine.chatCast?.cast;
+    function characterRow(c) {
         const actions = [];
-        if (cast && c.madeFrom === 'invented') {
+        if (c.can.promote) {
             actions.push(el('span', { class: 'se-link', text: 'promote', onclick: async () => {
                 const res = await engine.queueRequest({ promote: c.id, kind: askKind.value || undefined });
                 toast(res.ok ? 'success' : 'warning', res.ok ? `${c.name} will be promoted with your next message.` : res.problems.join(' '));
             } }));
         }
-        if (cast && c.madeFrom === 'rolled' && c.castRef?.kind) {
+        if (c.can.reroll) {
             actions.push(el('span', { class: 'se-link', text: 're-roll', onclick: async () => {
                 const res = await engine.reroll(c.id);
                 toast(res.ok ? 'success' : 'warning', res.ok ? `${c.name} re-rolled. Undo it in the log if you want the old roll back.` : res.reason);
             } }));
         }
-        if (cast && c.castRef?.cast === cast.id && c.castRef.hash !== engine.chatCast.hash) {
+        if (c.can.updateToCurrentCast) {
             actions.push(el('span', { class: 'se-link', text: 'update to current cast', onclick: async () => {
                 const res = await engine.updateToCurrentCast(c.id);
-                toast(res.ok ? 'success' : 'warning', res.ok ? `${c.name} now follows the current ${cast.name}.` : res.reason);
+                toast(res.ok ? 'success' : 'warning', res.ok ? `${c.name} now follows the current ${c.castName}.` : res.reason);
             } }));
         }
-        const ver = c.castRef?.cast ? `${c.castRef.name ?? c.castRef.cast}${c.castRef.edition ? ` ${c.castRef.edition}` : ''}` : null;
-        const core = characterCoreInputs(c).inputs;
-        const coreText = c.madeFrom === 'persona' ? `status ${core.status.value}` : `tier ${core.tier.value} · status ${core.status.value}`;
         return el('div', { class: 'se-char', 'data-char': c.id },
-            el('b', { text: c.name }), ` [${label}]${present} `,
-            ver ? el('span', { class: 'se-dim', text: `(${ver}) ` }) : null,
-            el('span', { class: 'se-dim', text: traits || 'no traits yet' }),
-            bodyText ? el('div', { class: 'se-dim se-body', text: bodyText }) : null,
-            el('div', { class: 'se-dim se-core', text: coreText }),
+            el('b', { text: c.name }), ` [${c.label}]${c.present ? ' (present)' : ''} `,
+            c.version ? el('span', { class: 'se-dim', text: `(${c.version}) ` }) : null,
+            el('span', { class: 'se-dim', text: c.traits || 'no traits yet' }),
+            c.body ? el('div', { class: 'se-dim se-body', text: c.body }) : null,
+            el('div', { class: 'se-dim se-core', text: c.core }),
             c.profileRemoved ? el('div', { class: 'se-dim', text: `Profile removed in ${c.profileRemoved.edition ? `edition ${c.profileRemoved.edition} of ` : ''}${c.profileRemoved.file}: stays in this chat, no longer updated by that file.` }) : null,
-            c.rules?.fields ? el('div', { class: 'se-dim', text: `Own rules: ${Object.entries(c.rules.fields).map(([k, x]) => `${k.replace(/_/g, ' ')} ${x.kind === 'changeable' ? 'changeable' : (x.event ? 'change-event only' : 'fixed')}`).join(', ')}` }) : null,
+            c.ownRules ? el('div', { class: 'se-dim', text: `Own rules: ${c.ownRules}` }) : null,
             actions.length ? el('div', { class: 'se-char-actions' }, ...actions.flatMap((a, i) => (i ? [' · ', a] : [a]))) : null);
     }
 

@@ -5,7 +5,7 @@
 //   version: 1,
 //   name: 'Relationships',        // shown in the panel
 //   core: false,                  // core modules own a top-level slice (roster, scene)
-//   slice: 'roster',              // core only: which top-level slice it owns (roster, scene, files)
+//   slice: 'roster',              // core only: which top-level slice it owns (roster, scene, files, core, setting)
 //   reads: ['roster', 'scene'],   // documentation of what it reads (read-only)
 //   perChat: { default: true, label: '...' },   // optional per-chat on/off switch
 //   initialState: () => ({}),
@@ -30,6 +30,8 @@
 import { reservedProblems } from './reserved.js';
 
 const ID_RE = /^[a-z][a-z0-9-]*$/;
+/** Top-level state slices a core module can own. "setting" is the setting's story state (S-11). */
+const CORE_SLICES = ['roster', 'scene', 'files', 'core', 'setting'];
 
 export class Registry {
     constructor() {
@@ -114,7 +116,7 @@ export function validateDefinition(def) {
     if (!def || typeof def !== 'object') return ['The definition must be an object.'];
     if (typeof def.id !== 'string' || !ID_RE.test(def.id)) p.push('id must be lowercase letters, digits and dashes, starting with a letter.');
     if (!Number.isInteger(def.version) || def.version < 1) p.push('version must be a whole number, 1 or more.');
-    if (def.core && !['roster', 'scene', 'files', 'core'].includes(def.slice)) p.push('core modules must name their slice: roster, scene, files or core.');
+    if (def.core && !CORE_SLICES.includes(def.slice)) p.push(`core modules must name their slice: ${CORE_SLICES.join(', ')}.`);
     if (def.initialState !== undefined && typeof def.initialState !== 'function') p.push('initialState must be a function.');
     if (def.changes !== undefined) {
         if (typeof def.changes !== 'object') p.push('changes must be an object of change types.');

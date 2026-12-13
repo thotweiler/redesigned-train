@@ -19,6 +19,9 @@
 //   settingIO?: the same io shape, for setting files (v0.4.0, REQUIREMENTS.md F-3a)
 //   getCardSetting?(): string|null,       the current card's default setting file id
 //   setCardSetting?(id): Promise<void>,   remember a setting file as the current card's default
+//   libraryIO?: { read(name): Promise<string|null>, write(name, text): Promise<void> }
+//                                         where setting libraries live (v0.4.1, SP-14b); without it the
+//                                         library is kept in memory for this session only
 // }
 
 import { assemble, collectLines } from './inject.js';
@@ -41,6 +44,15 @@ import { CAST_FORMAT } from './cast/load.js';
 import { castSnapshot } from './cast/basis.js';
 import { basisForValues, rollCharacter } from './cast/roll.js';
 import { effectivePlan, plainPlan } from './cast/basis.js';
+import { setSpaceBuild, stripSpaceBuild, SPACE_RECORD_VERSION } from './spaces/resolve.js';
+import { buildFromKind, effectiveSpace, fillSpaceProfile, spaceOutputs } from './spaces/build.js';
+import { exportLibrary, libraryFileName, librarySettingId, parseLibrary, serializeLibrary, uniqueSpaceId } from './spaces/library.js';
+import { placeKey } from './spaces/locate.js';
+import { characterCoreInputs, DEFAULT_TIER } from './core-inputs.js';
+import { formatValue, parseMeasurement } from './fields.js';
+import { MADE_FROM_LABEL } from './roster.js';
+import { formatDuration } from './clock.js';
+import { HUD_FORMAT } from './hud-format.js';
 
 const SKIP_TYPES = new Set(['quiet', 'impersonate']);
 const NEW_REPLY_TYPES = new Set(['normal', 'swipe', 'regenerate', undefined]);
@@ -63,6 +75,9 @@ export class Engine {
         this.chatSetting = null;
         /** Characters whose profile changed in a profiles file loaded again: waiting for "update this chat" or "keep" (F-24d). */
         this.profileDiffs = { chatId: null, items: [] };
+        /** The setting's library of spaces (SP-14): { settingId, file, spaces, problems, loaded, readOnly } */
+        this.library = { settingId: null, file: null, spaces: {}, problems: [], loaded: false, readOnly: false };
+        this.libraryIO = host.libraryIO ?? memoryLibraryIO();
     }
 
     onUpdate(fn) {
@@ -95,6 +110,7 @@ export class Engine {
             pendingRollSet: withPending ? this.pending?.rollSet ?? null : null,
             cast: this.chatCast?.cast ?? null,
             setting: this.chatSetting?.setting ?? null,
+            library: this.libraryNow(),
         });
         this.emit();
         return this.last;
@@ -139,7 +155,10 @@ export class Engine {
             if (type === 'swipe') {
                 // Don't save here: ST is mid-swipe. The stripped extra is saved with the new reply.
                 const lastIdx = chat.length - 1;
-                if (lastIdx >= 0 && isReply(chat[lastIdx])) stripRollSet(chat[lastIdx]);
+                if (lastIdx >= 0 && isReply(chat[lastIdx])) {
+                    stripRollSet(chat[lastIdx]);
+                    stripSpaceBuild(chat[lastIdx]);
+                }
             }
 
             if ((type === 'normal' || type === undefined) && chat.length && isUserMessage(chat[chat.length - 1])) {
@@ -160,6 +179,9 @@ export class Engine {
             // rewritten by a swipe or continue is left until it arrives).
             const busy = (type === 'swipe' || type === 'continue') ? chat.length - 1 : null;
             dirty = storeHudReadings(chat, { skipIndex: busy }) || dirty;
+            // Improvised spaces not built yet (a setting file chosen mid-chat, a reply that arrived
+            // while the panel was closed). The reply being rewritten is left until it arrives.
+            dirty = this.buildMissingSpaces({ skipIndex: busy }) || dirty;
 
             if (dirty) await this.host.saveChat();
             return await this.inject();
@@ -247,7 +269,10 @@ export class Engine {
         const msg = chat[mesId];
         if (!msg || !isReply(msg)) return false;
         const isNewSwipe = Array.isArray(msg.swipes) && Number(msg.swipe_id) >= msg.swipes.length;
-        return isNewSwipe ? stripRollSet(msg) : false;
+        if (!isNewSwipe) return false;
+        const a = stripRollSet(msg);
+        const b = stripSpaceBuild(msg);
+        return a || b;
     }
 
     /**
@@ -264,9 +289,28 @@ export class Engine {
     }
 
     /** A message was edited (SillyTavern saves the chat right after this event). */
-    onMessageEdited() {
+    async onMessageEdited() {
         this.keepHudReadings();
         this.refresh();
+        await this.ensureSpaces();
+    }
+
+    /** A message was deleted: a reply that now goes somewhere first gets its space built (SP-6). */
+    async onMessageDeleted() {
+        this.refresh();
+        await this.ensureSpaces();
+    }
+
+    /**
+     * After MESSAGE_SWIPED. Swiping back to an existing swipe brings back its own space build; a new
+     * swipe is being written, so nothing is built or saved for it until its reply arrives.
+     */
+    async onSwiped(mesId) {
+        const chat = this.host.getChat();
+        const msg = chat[mesId];
+        const isNewSwipe = msg && Array.isArray(msg.swipes) && Number(msg.swipe_id) >= msg.swipes.length;
+        this.refresh();
+        if (!isNewSwipe) await this.ensureSpaces();
     }
 
     /** The narrator's reply has arrived: attach the pending roll set to it. */
@@ -275,15 +319,19 @@ export class Engine {
         this.keepHudReadings();
         if (!this.pending) {
             this.refresh();
+            await this.ensureSpaces();
             return false;
         }
         const msg = chat[mesId];
         if (!msg || !isReply(msg) || mesId !== this.pending.replyIdx || ['continue', 'first_message', 'command'].includes(type)) {
             this.refresh();
+            await this.ensureSpaces();
             return false;
         }
         setRollSet(msg, this.pending.rollSet);
         this.pending = null;
+        this.refresh();
+        this.buildMissingSpaces();
         await this.host.saveChat();
         this.refresh();
         return true;
@@ -302,6 +350,8 @@ export class Engine {
             setRollSet(msg, p.rollSet);
             this.keepHudReadings();
             this.pending = null;
+            this.refresh();
+            this.buildMissingSpaces();
             await this.host.saveChat();
             this.refresh();
             return true;
@@ -313,6 +363,7 @@ export class Engine {
         this.pending = null;
         this.chatCast = null;
         this.chatSetting = null;
+        this.library = { settingId: null, file: null, spaces: {}, problems: [], loaded: false, readOnly: false };
         this.profileDiffs = { chatId: null, items: [] };
         this.keepHudReadings();
         this.refresh();
@@ -324,6 +375,9 @@ export class Engine {
         await this.loadChatSetting({ refresh: false });
         if (!this.casts) {
             this.chatCast = null;
+            await this.loadLibrary();
+            this.refresh();
+            await this.ensureSpaces();
             return null;
         }
         const header = getHeader(this.host.getMeta());
@@ -338,7 +392,9 @@ export class Engine {
         }
         if (!ref) {
             this.chatCast = null;
+            await this.loadLibrary();
             this.refresh();
+            await this.ensureSpaces();
             return null;
         }
         const r = await this.casts.load(ref.id, ref.hash);
@@ -350,7 +406,9 @@ export class Engine {
             await this.chooseCast(ref.id, { quiet: true });
             return this.chatCast;
         }
+        await this.loadLibrary();
         this.refresh();
+        await this.ensureSpaces();
         return this.chatCast;
     }
 
@@ -481,8 +539,12 @@ export class Engine {
         } });
         await this.handChanges(changes);
         this.profileDiffs = { chatId: this.host.getChatId(), items: diffs };
+        // Its space profiles go into the setting's library (SP-14c), filled from their space kinds.
+        const lib = spaces.length ? await this.addSpacesToLibrary(spaces, file.characters, fileInfo) : { added: [], kept: [], problems: [] };
+        for (const p of lib.problems) notes.push({ level: 'warn', text: p });
+        if (lib.added.length || lib.kept.length) await this.ensureSpaces();
         this.emit();
-        return { ok: true, added: added.length, addedNames: added, unchanged, diffs, spaces: spaces.length, items: items.length, problems, notes, file: fileInfo };
+        return { ok: true, added: added.length, addedNames: added, unchanged, diffs, spaces: spaces.length, items: items.length, librarySpaces: lib.added.length + lib.kept.length, library: this.library.file, problems, notes, file: fileInfo };
     }
 
     /** Old name, kept for the test harness: load a characters file. Returns { added, notes }. */
@@ -606,15 +668,21 @@ export class Engine {
             const now = await this.settingFiles.load(r.id);
             if (now.ok) r.comparison = compareSettings(prev.setting, now.setting);
         }
-        if (r.ok && this.chatSetting?.id === r.id) await this.loadChatSetting();
-        else this.emit();
+        if (r.ok && this.chatSetting?.id === r.id) {
+            await this.loadChatSetting();
+            await this.ensureSpaces();
+        } else this.emit();
         return r;
     }
 
     async removeSetting(id) {
         const ok = await this.settingFiles?.remove(id);
-        if (this.chatSetting?.id === id) await this.loadChatSetting();
-        else this.emit();
+        if (this.chatSetting?.id === id) {
+            await this.loadChatSetting();
+            await this.loadLibrary();
+            this.refresh();
+            await this.ensureSpaces();
+        } else this.emit();
         return ok;
     }
 
@@ -630,7 +698,9 @@ export class Engine {
             this.chatSettingFor = this.host.getChatId();
             await this.host.setCardSetting?.(null);
             await this.host.saveMeta();
+            await this.loadLibrary();
             await this.inject();
+            await this.ensureSpaces();
             return { ok: true };
         }
         const r = await this.settingFiles?.load(id, null);
@@ -640,7 +710,9 @@ export class Engine {
         h.setting = { id, hash: r.hash };
         await this.host.setCardSetting?.(id);
         await this.host.saveMeta();
+        await this.loadLibrary();
         await this.inject();
+        await this.ensureSpaces();
         return { ok: true };
     }
 
@@ -706,7 +778,9 @@ export class Engine {
         this.ensureSnapshot();
         await this.host.setCardCast?.(id);
         await this.host.saveMeta();
+        await this.loadLibrary();
         await this.inject();
+        await this.ensureSpaces();
         void quiet;
         return { ok: true };
     }
@@ -826,6 +900,423 @@ export class Engine {
         return this.registry.derive(c, { cast, snapshots, setting });
     }
 
+    // ---- Spaces and the library (v0.4.1) ---------------------------------------------------
+
+    /** The setting id the library belongs to (SP-14a). */
+    currentLibraryId() {
+        return librarySettingId({ settingId: this.chatSetting?.setting?.id ?? null, castId: this.chatCast?.cast?.id ?? null, chatId: this.host.getChatId() });
+    }
+
+    /** Library spaces for rebuild: only once the right setting's library is loaded. */
+    libraryNow() {
+        return this.library.loaded && this.library.settingId === this.currentLibraryId() ? this.library.spaces : {};
+    }
+
+    /** Read the setting's library file (SP-14b). A missing file is an empty library. */
+    async loadLibrary() {
+        const settingId = this.currentLibraryId();
+        const file = libraryFileName(settingId);
+        let text = null;
+        let problems = [];
+        try {
+            text = await this.libraryIO.read(file);
+        } catch (e) {
+            problems = [`The library file ${file} couldn't be read (${e.message ?? e}); this chat sees no library spaces until it can.`];
+        }
+        const r = parseLibrary(text, settingId);
+        this.library = { settingId, file, spaces: r.spaces, problems: [...problems, ...r.problems], loaded: true, readOnly: !r.ok || problems.length > 0 };
+        return this.library;
+    }
+
+    async writeLibrary() {
+        if (this.library.readOnly) throw new Error(this.library.problems.join(' ') || 'The library file can\'t be written.');
+        await this.libraryIO.write(this.library.file, serializeLibrary(this.library.settingId, this.library.spaces));
+    }
+
+    /**
+     * Add a profiles file's space profiles to the library (SP-14c), replacing spaces with the same id.
+     * A space whose profile is unchanged since it was last added keeps its numbers.
+     */
+    async addSpacesToLibrary(entries, fileCharacters = [], fileInfo = {}) {
+        if (!this.library.loaded || this.library.settingId !== this.currentLibraryId()) await this.loadLibrary();
+        const setting = this.settingNow();
+        const state = this.last?.state ?? this.refresh().state;
+        const chars = Object.values(state.roster.characters);
+        const ownerWeightOf = (owner) => {
+            if (!owner) return null;
+            const key = String(owner).toLowerCase();
+            const fromFile = fileCharacters.find(e => e.usable && (e.id === owner || e.data?.name?.toLowerCase() === key));
+            const c = fromFile
+                ? { fields: profileFields(fromFile.data), profile: fromFile.data.profile }
+                : chars.find(x => x.id === owner || characterProfileId(x) === owner || x.name.toLowerCase() === key);
+            return c ? characterCoreInputs(c, { setting }).inputs.weight?.value ?? null : null;
+        };
+        const added = [];
+        const kept = [];
+        const problems = [];
+        for (const e of entries) {
+            const source = { file: fileInfo.id ?? null, edition: fileInfo.edition ?? '', print: fingerprint(JSON.stringify(e.data)) };
+            const old = this.library.spaces[e.id];
+            if (old?.source?.print === source.print && old?.source?.setting === setting.id) { kept.push(e.id); continue; }
+            const r = fillSpaceProfile({ ...e.data, id: e.id }, setting, this.host.rng, ownerWeightOf);
+            if (!r.ok) { problems.push(`Space ${e.data.name ?? e.id} not added to the library: ${r.reason}`); continue; }
+            this.library.spaces[e.id] = { ...r.space, source: { ...source, setting: setting.id } };
+            added.push(e.id);
+        }
+        if (added.length) {
+            try {
+                await this.writeLibrary();
+            } catch (err) {
+                problems.push(`The library file ${this.library.file} couldn't be saved: ${err.message ?? err}`);
+            }
+        }
+        this.refresh();
+        return { added, kept, problems };
+    }
+
+    /**
+     * Roll and store the numbers of improvised spaces that need them (SP-3, SP-6): per swipe, on the
+     * reply that first went there. Doesn't save. Returns whether anything was built.
+     */
+    buildMissingSpaces({ skipIndex = null } = {}) {
+        const r = this.refresh({ withPending: false });
+        const need = (r.state.setting?.needsBuild ?? []).filter(n => n.at !== skipIndex);
+        if (!need.length) return false;
+        const chat = this.host.getChat();
+        const setting = this.settingNow();
+        let built = 0;
+        for (const n of need) {
+            const msg = chat[n.at];
+            const kind = setting.spaceKinds[n.spaceKind];
+            if (!msg || !isReply(msg) || !kind) continue;
+            const b = buildFromKind({ kind, setting, builtFor: n.builtFor, ownerWeight: n.ownerWeight, rng: this.host.rng });
+            if (!b.ok) continue;
+            setSpaceBuild(msg, { v: SPACE_RECORD_VERSION, key: n.key, swipe: Number(msg.swipe_id ?? 0), spaceKind: n.spaceKind, builtFor: n.builtFor, ownerId: n.ownerId ?? null, pick: n.pick ?? null, space: b.space });
+            built++;
+        }
+        if (built) this.refresh();
+        return built > 0;
+    }
+
+    /** buildMissingSpaces, then save the chat. */
+    async ensureSpaces({ skipIndex = null } = {}) {
+        if (!this.buildMissingSpaces({ skipIndex })) return false;
+        await this.host.saveChat();
+        this.refresh();
+        return true;
+    }
+
+    /** What the panel shows about one space: core inputs, core outputs, accommodations, open fields. */
+    describeSpace(space) {
+        if (!space) return null;
+        const setting = this.settingNow();
+        const c = space.core ?? {};
+        const n = x => (x === null || x === undefined ? null : Number(x).toLocaleString('en-US', { maximumFractionDigits: 1 }));
+        const box = list => list.map(o => `${o.name} ${[o.length, o.width, o.height].filter(v => v !== undefined).map(v => `${n(v)} ft`).join(' x ')}`).join('; ');
+        const how = k => space.how?.[k] ?? 'given';
+        const lines = [];
+        const put = (label, value, k = label) => lines.push({ label, value, how: how(k) });
+        if (space.outdoor) put('walls and ceiling', 'none: outdoors', 'ceiling height');
+        if (c.floorLength) put('floor length', `${n(c.floorLength)} ft`);
+        if (c.floorWidth) put('floor width', `${n(c.floorWidth)} ft`);
+        if (c.ceilingHeight) put('ceiling height', `${n(c.ceilingHeight)} ft`);
+        put('openings', c.openings?.length ? box(c.openings) : 'none');
+        put('surfaces', (c.surfaces ?? []).map(x => `${x.name} holds ${n(x.loadLimit)} lb, ${x.absorbent ? 'absorbent' : 'non-absorbent'}`).join('; ') || 'none');
+        put('ventilation', c.ventilation ?? 'normal');
+        put('light', c.light ?? 'normal');
+        put('sightline blockers', c.sightlineBlockers?.length ? box(c.sightlineBlockers) : 'none');
+        put('fixed objects', c.fixedObjects?.length ? box(c.fixedObjects) : 'none');
+        put('accommodations', c.accommodations?.length ? c.accommodations.map(id => setting.rules.accommodations[id]?.name ?? id).join(', ') : 'none');
+        const sizeName = space.builtFor === 'owner' ? `its owner (${n(space.builtForWeight)} lb)` : `${setting.rules.sizeClasses[space.builtFor]?.name ?? space.builtFor} (${n(space.builtForWeight)} lb)`;
+        lines.push({ label: 'built for', value: sizeName, how: space.scale ? 'given' : how('built-for size class') });
+        lines.push({ label: 'region', value: setting.regions[space.region]?.name ?? space.region ?? 'none', how: 'given' });
+        const out = spaceOutputs(space);
+        const eff = effectiveSpace(space, setting);
+        return {
+            id: space.id,
+            name: space.name,
+            made: space.made,
+            spaceKind: space.spaceKind ? { id: space.spaceKind, name: setting.spaceKinds[space.spaceKind]?.name ?? space.spaceKind } : null,
+            outdoor: Boolean(space.outdoor),
+            inputs: lines,
+            outputs: { floorArea: out.floorArea, volume: out.volume, text: space.outdoor ? 'outdoors: no floor area or volume' : `floor area ${n(out.floorArea)} sq ft${out.volume ? `, volume ${n(out.volume)} cu ft` : ''}` },
+            accommodations: eff.applied.map(a => a.text),
+            accommodationNotes: eff.notes,
+            scale: space.scale && Math.abs(space.scale.ratio - 1) > 1e-9
+                ? `built at ${n(space.scale.ratio)} times the space kind's reference weight (${n(space.scale.reference)} lb): lengths x${space.scale.lengths.toFixed(2)}, load limits x${n(space.scale.loads)}`
+                : null,
+            derived: space.derived ?? [],
+            open: Object.entries(space.open ?? {}).map(([k, v]) => ({ field: k.replace(/_/g, ' '), value: v, how: space.openHow?.[k] ?? 'given' })),
+        };
+    }
+
+    /** The scene's space now (SP-3 to SP-5, SP-9): for the panel or any front end. */
+    spaceNow() {
+        const r = this.last ?? this.refresh();
+        const cur = r.state.setting?.current ?? { status: 'none' };
+        const setting = this.settingNow();
+        const imp = cur.ref?.type === 'improvised' ? r.state.setting.improvised[cur.ref.key] : null;
+        return {
+            status: cur.status,
+            at: cur.at,
+            carried: Boolean(cur.carried),
+            location: cur.location,
+            how: cur.how,
+            ref: cur.ref,
+            key: cur.ref?.type === 'improvised' ? cur.ref.key : cur.key ?? null,
+            name: cur.space?.name ?? cur.name ?? imp?.name ?? null,
+            region: cur.region ? { id: cur.region, name: setting.regions[cur.region]?.name ?? cur.region, how: cur.regionHow } : null,
+            space: this.describeSpace(cur.space),
+            canPick: cur.status === 'waiting' || cur.ref?.type === 'improvised',
+            canSave: cur.ref?.type === 'improvised' && Boolean(cur.space),
+            pick: imp?.pick ? { spaceKind: imp.spaceKind, builtFor: imp.builtFor, ownerId: imp.ownerId } : null,
+        };
+    }
+
+    /** Space kinds of this chat's setting, for a pick. */
+    spaceKindList() {
+        return Object.values(this.settingNow().spaceKinds).map(k => ({ id: k.id, name: k.name, defaultSizeClass: k.defaultSizeClass, outdoor: Boolean(k.outdoor), matchWords: [...k.matchWords] }));
+    }
+
+    /** Size classes of this chat's setting. */
+    sizeClassList() {
+        return Object.values(this.settingNow().rules.sizeClasses).map(c => ({ id: c.id, name: c.name, reference: c.reference }));
+    }
+
+    /** Characters a space can be built for (those with a known weight). */
+    ownerChoices() {
+        const r = this.last ?? this.refresh();
+        const setting = this.settingNow();
+        return Object.values(r.state.roster.characters)
+            .map(c => ({ id: c.id, name: c.name, weight: characterCoreInputs(c, { setting }).inputs.weight?.value ?? null }))
+            .filter(c => c.weight > 0);
+    }
+
+    /**
+     * Pick a space kind for a place (SP-4, SP-13): the current scene's place unless `key` names
+     * another. One hand change on your latest message; undo takes it back.
+     * @param {{ spaceKind: string, builtFor?: string, ownerId?: string, key?: string }} pick
+     */
+    async pickSpaceKind({ spaceKind, builtFor, ownerId = null, key = null }) {
+        const now = this.spaceNow();
+        const k = key ?? now.key;
+        if (!k) return { ok: false, reason: now.status === 'none' ? 'There is no scene yet: a space kind is picked for the place the HUD Location names.' : 'The current space is a library space; only improvised places take a space kind pick.' };
+        const location = key ? (this.last.state.setting.improvised[key]?.name ?? key) : (now.location ?? k);
+        const res = await this.handEdit({ module: 'spaces', type: 'kind.picked', data: { key: k, location, spaceKind, builtFor, ownerId } });
+        if (res.ok) await this.ensureSpaces();
+        return res;
+    }
+
+    /** The chat's improvised spaces (ST-9). */
+    improvisedSpaces() {
+        const r = this.last ?? this.refresh();
+        const setting = this.settingNow();
+        return Object.values(r.state.setting?.improvised ?? {}).map(i => ({
+            key: i.key, name: i.name, firstAt: i.firstAt, status: i.status, found: i.found,
+            spaceKind: { id: i.spaceKind, name: setting.spaceKinds[i.spaceKind]?.name ?? i.spaceKind },
+            region: setting.regions[i.region]?.name ?? i.region,
+            space: this.describeSpace(i.space),
+        }));
+    }
+
+    /** The setting's library (ST-10). */
+    librarySpaces() {
+        const lib = this.library;
+        return {
+            settingId: lib.settingId ?? this.currentLibraryId(),
+            file: lib.file ?? libraryFileName(this.currentLibraryId()),
+            problems: [...lib.problems],
+            spaces: Object.values(this.libraryNow()).map(sp => ({ id: sp.id, name: sp.name, space: this.describeSpace(sp) })),
+        };
+    }
+
+    /** "Save to setting" (SP-8): an improvised space becomes a library space; every chat of the setting finds it. */
+    async saveSpaceToLibrary(key) {
+        const r = this.last ?? this.refresh();
+        const imp = r.state.setting?.improvised?.[key];
+        if (!imp?.space) return { ok: false, reason: imp ? `${imp.name} isn't built yet.` : 'There is no such improvised space in this chat.' };
+        if (!this.library.loaded || this.library.settingId !== this.currentLibraryId()) await this.loadLibrary();
+        if (this.library.readOnly) return { ok: false, reason: this.library.problems.join(' ') };
+        const setting = this.settingNow();
+        const region = setting.regions[imp.region];
+        const regionOnly = key.startsWith('region:');
+        const name = regionOnly ? (region?.name ?? imp.name) : imp.name;
+        const taken = new Set(Object.values(this.library.spaces).flatMap(sp => [sp.name, ...(sp.aliases ?? [])].map(placeKey)));
+        if (taken.has(placeKey(name))) return { ok: false, reason: `The library already has a space called ${name}.` };
+        const id = uniqueSpaceId(name, Object.keys(this.library.spaces));
+        const { firstAt, ...space } = structuredClone(imp.space);
+        this.library.spaces[id] = {
+            ...space,
+            id,
+            name,
+            aliases: regionOnly ? [...(region?.aliases ?? [])].filter(a => !taken.has(placeKey(a))) : [],
+            region: imp.region,
+            made: 'library',
+            savedFrom: { chat: this.host.getChatId(), location: imp.name, at: firstAt ?? imp.firstAt },
+        };
+        try {
+            await this.writeLibrary();
+        } catch (e) {
+            delete this.library.spaces[id];
+            return { ok: false, reason: `The library file couldn't be saved: ${e.message ?? e}` };
+        }
+        await this.inject();
+        return { ok: true, id, name, file: this.library.file };
+    }
+
+    /** The library as a profiles file (SP-14d). */
+    exportLibraryText() {
+        const lib = this.libraryNow();
+        const setting = this.chatSetting?.setting;
+        return { fileName: `${this.currentLibraryId()}-library-profiles.txt`, text: exportLibrary(this.currentLibraryId(), lib, setting?.name ?? this.chatCast?.cast?.name ?? '') };
+    }
+
+    // ---- The in-world clock (v0.4.1) -----------------------------------------------------------
+
+    /**
+     * The in-world clock (ST-7, P-7a, P-7c, P-9): now, elapsed in-world time per reply (later phases
+     * drive conditions, clocks, time gates and schedules with it), and time problems.
+     */
+    clock() {
+        const r = this.last ?? this.refresh();
+        const c = r.state.clock ?? { now: null, byReply: {}, problems: [] };
+        const now = c.now;
+        return {
+            now: now ? {
+                text: now.text,
+                at: now.fromMessage,
+                carried: Boolean(now.carried),
+                season: now.season,
+                timeOfDay: now.timeOfDay,
+                elapsedMinutes: now.elapsed,
+                elapsedText: now.elapsed === null ? null : formatDuration(now.elapsed),
+            } : null,
+            elapsedByReply: Object.fromEntries(Object.entries(c.byReply).map(([i, e]) => [i, e.elapsed])),
+            problems: c.problems.map(p => ({ at: p.at, text: p.text })),
+        };
+    }
+
+    // ---- Views for the panel (M-2: the panel calls only the engine) -----------------------------
+
+    /** The last rebuilt state and log. */
+    stateNow() {
+        const r = this.last ?? this.refresh();
+        return { state: r.state, log: r.log };
+    }
+
+    /** One reply's HUD reading as stored (the in-chat display draws the HUD bar from it). */
+    hudReadingOf(index) {
+        return this.last?.hudReadings?.get(index) ?? null;
+    }
+
+    /** What the last injection held (text, tokens, kept and dropped lines). */
+    injectionNow() {
+        return this.lastInjection;
+    }
+
+    /** This chat's dice cast, for display. */
+    castInfo() {
+        const cc = this.chatCast;
+        if (!cc) return null;
+        return { id: cc.id, name: cc.name, edition: cc.edition, hash: cc.hash, refused: cc.refused, fromCard: cc.fromCard, updated: cc.updated, loaded: Boolean(cc.cast),
+            kinds: Object.fromEntries(Object.entries(cc.cast?.kinds ?? {}).map(([id, k]) => [id, k.name ?? id])) };
+    }
+
+    /** Installed dice casts. */
+    castFileList() {
+        return this.casts?.list() ?? [];
+    }
+
+    /** This chat's setting file, for display. */
+    settingInfo() {
+        const cs = this.chatSetting;
+        if (!cs) return null;
+        return { id: cs.id, name: cs.name, edition: cs.edition, hash: cs.hash, refused: cs.refused, fromCard: cs.fromCard, updated: cs.updated };
+    }
+
+    /** Installed setting files. */
+    settingFileList() {
+        return this.settingFiles?.list() ?? [];
+    }
+
+    /** What can be asked for with this chat's dice cast (the Ask form). */
+    requestMenu() {
+        const dice = this.registry.get('dice');
+        const cc = this.chatCast;
+        if (!dice) return { ok: false, key: 'no-dice', reason: 'The dice module isn\'t installed, so there is nothing to ask for.' };
+        if (!cc?.cast) {
+            return { ok: false, key: `none:${cc?.id ?? ''}:${cc?.refused ?? ''}`, reason: cc?.refused
+                ? `This chat's cast can't be used, so there is nothing to ask for yet: ${cc.refused}`
+                : 'This chat has no cast yet, so there is nothing to ask for. Under Cast file, choose a cast and click "Use in this chat".' };
+        }
+        try {
+            return { ok: true, key: `cast:${cc.hash}`, castName: cc.name, menu: dice.requestMenu(cc.cast) };
+        } catch (e) {
+            return { ok: false, key: `error:${cc.hash}`, error: true, reason: `The Ask form couldn't be built from ${cc.name}: ${e?.message ?? e}. Please report this with Copy state + log.` };
+        }
+    }
+
+    /** One character as the panel shows it (traits, body sizes, core inputs, what can be done). */
+    characterView(charId) {
+        const r = this.last ?? this.refresh();
+        const c = r.state.roster.characters[charId];
+        if (!c) return null;
+        const cc = this.chatCast;
+        const cast = cc?.cast;
+        const body = this.deriveFor(c.id).scale;
+        const core = characterCoreInputs(c, { setting: this.chatSetting?.setting ?? null }).inputs;
+        return {
+            id: c.id,
+            name: c.name,
+            madeFrom: c.madeFrom,
+            label: MADE_FROM_LABEL[c.madeFrom] ?? c.madeFrom,
+            present: r.state.scene.present.includes(c.id),
+            traits: Object.entries(c.fields).filter(([k]) => k !== 'body_variation')
+                .map(([k, f]) => `${k.replace(/_/g, ' ')}: ${formatValue(f)}${f.src === 'roll' ? ' 🎲' : ''}${f.parts ? ' (+🎲)' : ''}`).join(' · '),
+            body: body?.ok
+                ? `${body.planName}: ${Object.entries(body.dims).map(([k, v]) => `${k.replace(/_/g, ' ')} ${Math.round(v)} cm`).join(', ')}${body.estimated ? ' (from written sizes)' : ''}`
+                : null,
+            version: c.castRef?.cast ? `${c.castRef.name ?? c.castRef.cast}${c.castRef.edition ? ` ${c.castRef.edition}` : ''}` : null,
+            core: c.madeFrom === 'persona' ? `status ${core.status.value}` : `tier ${core.tier.value ?? DEFAULT_TIER[c.madeFrom] ?? ''} · status ${core.status.value}`,
+            profileRemoved: c.profileRemoved ?? null,
+            ownRules: c.rules?.fields ? Object.entries(c.rules.fields).map(([k, x]) => `${k.replace(/_/g, ' ')} ${x.kind === 'changeable' ? 'changeable' : (x.event ? 'change-event only' : 'fixed')}`).join(', ') : null,
+            can: {
+                promote: Boolean(cast) && c.madeFrom === 'invented',
+                reroll: Boolean(cast) && c.madeFrom === 'rolled' && Boolean(c.castRef?.kind),
+                updateToCurrentCast: Boolean(cast) && c.castRef?.cast === cast.id && c.castRef.hash !== cc.hash,
+            },
+            castName: cast?.name ?? null,
+        };
+    }
+
+    /** Every character, as characterView. */
+    characterViews() {
+        const r = this.last ?? this.refresh();
+        return Object.keys(r.state.roster.characters).map(id => this.characterView(id));
+    }
+
+    /**
+     * Change one trait from the panel: "set by me" or an in-story change event. The value is read
+     * like any written value (a measurement keeps its unit).
+     */
+    async editTrait({ char, field, value, mode = 'you', cause = '' }) {
+        const raw = String(value ?? '').trim();
+        if (!char || !field || !raw) return { ok: false, reason: 'Pick a character, a trait and a value.' };
+        const m = parseMeasurement(raw);
+        const data = { char, field, value: m ? m.value : raw };
+        if (m) Object.assign(data, { unit: m.unit, metric: m.metric, metricUnit: m.metricUnit });
+        if (mode === 'event') data.cause = String(cause ?? '').trim();
+        return this.handEdit({ module: 'roster', type: mode === 'event' ? 'field.changeEvent' : 'field.set', data });
+    }
+
+    /** Add a test character (Testing section). */
+    async addTestCharacter(name) {
+        const n = String(name ?? '').trim();
+        if (!n) return { ok: false };
+        await this.handChanges([{ module: 'roster', type: 'character.create', data: { id: makeId('c', this.host.rng), name: n, madeFrom: 'invented', origin: { how: 'by-hand' }, src: 'you', fields: {} } }]);
+        return { ok: true };
+    }
+
     // ---- Copy state + log ------------------------------------------------------------------
 
     copyText() {
@@ -834,13 +1325,18 @@ export class Engine {
         const chat = this.host.getChat();
         const lines = [];
         lines.push('=== Story Engine: state + log ===');
-        lines.push(`Extension ${v.extension} | SillyTavern ${v.sillyTavern} | block format ${BLOCK_FORMAT} | record format ${RECORD_VERSION}`);
+        lines.push(`Extension ${v.extension} | SillyTavern ${v.sillyTavern} | block format ${BLOCK_FORMAT} | record format ${RECORD_VERSION} | HUD format v${HUD_FORMAT.version}`);
         const cc = this.chatCast;
         lines.push(`Cast: ${cc ? `${cc.name} (${cc.id}${cc.edition ? `, edition ${cc.edition}` : ''}, ${cc.hash ?? 'not loaded'}${cc.refused ? `, REFUSED: ${cc.refused}` : ''})` : '(none)'} | cast format ${CAST_FORMAT}`);
         const cs = this.chatSetting;
         lines.push(`Setting file: ${cs ? `${cs.name} (${cs.id}${cs.edition ? `, edition ${cs.edition}` : ''}, ${cs.hash ?? 'not loaded'}${cs.refused ? `, REFUSED: ${cs.refused}` : ''})` : '(none: built-in default setting)'} | setting file format ${SETTING_FORMAT}`);
         const pf = Object.values(r.state.files?.profiles ?? {});
         lines.push(`Profiles files: ${pf.length ? pf.map(f => `${f.name || f.id || 'no header'}${f.edition ? ` (edition ${f.edition})` : ''}`).join(', ') : '(none)'}`);
+        lines.push(`Library: ${this.library.file ?? '(not loaded)'}: ${Object.keys(this.libraryNow()).length} space${Object.keys(this.libraryNow()).length === 1 ? '' : 's'}${this.library.problems.length ? ` (${this.library.problems.join(' ')})` : ''}`);
+        const sn = this.spaceNow();
+        lines.push(`Current space: ${sn.status === 'space' ? `${sn.name} (${sn.ref?.type})` : sn.status}${sn.region ? ` | region ${sn.region.name} (${sn.region.how})` : ''}${sn.location ? ` | Location "${sn.location}"` : ''}`);
+        const ck = this.clock();
+        lines.push(`In-world clock: ${ck.now ? `${ck.now.text}${ck.now.carried ? ' (carried)' : ''}, ${ck.now.season ?? 'no season'}, ${ck.now.timeOfDay ?? 'no time of day'}` : '(no HUD yet)'} | time problems: ${ck.problems.length}`);
         lines.push(`Chat: ${this.host.getChatId() ?? '(unknown)'} | messages: ${chat.length} | last reply: #${lastReplyIndex(chat)}`);
         lines.push(`Injection: ${this.lastInjection.tokens} tokens (cap ${this.host.getSettings().tokenCap}), ${this.lastInjection.kept.length} lines kept, ${this.lastInjection.dropped.length} left out`);
         lines.push('');
@@ -868,4 +1364,13 @@ function profileFields(data) {
     if (data?.bodyPlan) fields.body_plan = { value: data.bodyPlan, src: 'authored', turn: null };
     if (data?.features?.length) fields.features = { value: data.features, src: 'authored', turn: null };
     return fields;
+}
+
+/** A library store kept in memory (a host without user files, and the tests' fake hosts). */
+export function memoryLibraryIO(files = new Map()) {
+    return {
+        files,
+        read: async (name) => (files.has(name) ? files.get(name) : null),
+        write: async (name, text) => { files.set(name, text); },
+    };
 }

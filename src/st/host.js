@@ -3,7 +3,7 @@
 
 import { defaultRng } from '../core/util.js';
 
-export const EXTENSION_VERSION = '0.4.0';
+export const EXTENSION_VERSION = '0.4.1';
 export const SETTINGS_KEY = 'story_engine';
 export const PROMPT_KEY = 'story_engine';
 
@@ -105,6 +105,22 @@ export const castIO = {
 /** Setting files live in user files too (v0.4.0), with their own index. */
 export const settingIO = userFilesIO('settingFiles');
 
+/**
+ * A setting's library of spaces (v0.4.1, REQUIREMENTS.md SP-14b): one user file per setting,
+ * "<setting id>.library.json" (docs/sillytavern-notes.md §16). Uploading overwrites the file
+ * (files.js:28-52); a file that isn't there yet is a 404 (users.js:1074-1077) and an empty library.
+ * Any other failure is an error, so an unreadable library is never overwritten as if it were empty.
+ */
+export const libraryIO = {
+    read: async (name) => {
+        const r = await fetch(`/user/files/${encodeURIComponent(name)}`, { cache: 'no-store' });
+        if (r.status === 404) return null;
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return await r.text();
+    },
+    write: (name, text) => castIO.writeFile(name, text),
+};
+
 /** The current card (or group) as a settings key: characterId / groupId (st-context.js:123-124). */
 function cardKey() {
     const c = ctx();
@@ -152,6 +168,7 @@ export function createHost({ getPersonaKey, stVersion }) {
             saveSettings();
         },
         settingIO,
+        libraryIO,
         getCardSetting: () => {
             const k = cardKey();
             return k ? getSettings().cardSettings[k] ?? null : null;

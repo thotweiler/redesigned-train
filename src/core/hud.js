@@ -117,6 +117,11 @@ export function hudExampleLine(format = HUD_FORMAT) {
     return renderHud(format.example, format);
 }
 
+/** How the date and the time are written (HUD format v2, C-R8b), one line each, for docs and presets. */
+export function hudGrammarLines(format = HUD_FORMAT) {
+    return [format.dateGrammar && `Date: ${format.dateGrammar}.`, format.timeGrammar && `Time: ${format.timeGrammar}.`].filter(Boolean);
+}
+
 /** Does this line look like an attempt at a HUD (right brackets and separators), readable or not? */
 export function looksLikeHud(line, format = HUD_FORMAT) {
     const c = compileHudFormat(format);

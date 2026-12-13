@@ -5,7 +5,8 @@
 /** Module ids reserved for planned modules: id -> what it is. */
 export const RESERVED_MODULES = Object.freeze({
     contact: 'Contact & senses (planned, after Phase 4b)',
-    spaces: 'Spaces (Phase 2b; in-story changes to spaces in Phase 3)',
+    // "spaces" was reserved here until the Spaces module was built (v0.4.1); its per-turn field
+    // spaceChanges (Phase 3) stays reserved for it below.
 });
 
 /** Per-turn fields (Phase 3 utility-call output) reserved for a planned module: field -> module id. */

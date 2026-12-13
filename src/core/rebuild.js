@@ -3,12 +3,15 @@
 // See docs/phase-1-design.md sections 4-5.
 
 import { rulesBasis } from './cast/basis.js';
+import { deriveClock } from './clock.js';
 import { deriveHud } from './hud.js';
 import { buildPersonaCharacter } from './persona.js';
 import { getHeader, getRollSet, getTurns, hudReadingFor, isReply, isUserMessage, KEY_READ } from './records.js';
 import { fingerprint } from './util.js';
 import { makeRules } from './rules.js';
 import { editionNotes, resolveProfile, resolveSpaceData } from './setting/editions.js';
+import { builtInSetting } from './setting/load.js';
+import { deriveSpaces } from './spaces/resolve.js';
 
 /**
  * @param {object} p
@@ -19,11 +22,13 @@ import { editionNotes, resolveProfile, resolveSpaceData } from './setting/editio
  * @param {object|null} p.pendingRollSet a roll set for the reply being generated right now
  * @param {object|null} p.cast           the chat's cast (loadCast().cast), or null
  * @param {object|null} p.setting        the chat's setting file (loadSetting().setting), or null
+ * @param {object|null} p.library        the setting's library spaces ({ id: space }), or null (v0.4.1, SP-14)
  * @returns {{ state, log, changeIndex: Map<string, object>, turnInfo: object[] }}
  */
-export function rebuild({ chat, meta, registry, persona = null, pendingRollSet = null, hudFormat = undefined, cast = null, setting = null }) {
+export function rebuild({ chat, meta, registry, persona = null, pendingRollSet = null, hudFormat = undefined, cast = null, setting = null, library = null }) {
     const header = getHeader(meta);
     const state = registry.initialState();
+    const world = setting ?? builtInSetting();
     // Trait rules: defaults -> cast (as each character got it) -> character -> chat; the chat wins.
     const castRules = cast ? rulesBasis(cast) : null;
     const { base: rules, rulesFor } = makeRules({ state, snapshots: header.snapshots, castRules, chatRules: header.settings.fieldRules });
@@ -126,11 +131,11 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
             continue;
         }
         if (q.dropped) {
-            log.push({ ...base, status: 'dropped', level: 'info', text: describeSafe(registry, c, state, rules, q), reason: q.dropped });
+            log.push({ ...base, status: 'dropped', level: 'info', text: describeSafe(registry, c, state, rules, q, world), reason: q.dropped });
             continue;
         }
         if (reverted.has(c.id)) {
-            log.push({ ...base, status: 'undone', level: 'info', text: describeSafe(registry, c, state, rules, q), reason: `undone by ${reverted.get(c.id)}` });
+            log.push({ ...base, status: 'undone', level: 'info', text: describeSafe(registry, c, state, rules, q, world), reason: `undone by ${reverted.get(c.id)}` });
             continue;
         }
         const mod = registry.get(c.module);
@@ -147,7 +152,7 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
             log.push({ ...base, status: 'rejected', level: 'warn', text: `Unknown change type "${c.type}" for ${mod.name ?? mod.id}.` });
             continue;
         }
-        const ctx = { state, rules, rulesFor, turn: q.turn, at: q.at, registry, cast, snapshots: header.snapshots, origin: c.origin ?? null };
+        const ctx = { state, rules, rulesFor, turn: q.turn, at: q.at, registry, cast, setting: world, changeId: c.id ?? null, snapshots: header.snapshots, origin: c.origin ?? null };
         let v;
         try {
             v = ct.validate(c.data, ctx);
@@ -155,11 +160,11 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
             v = { ok: false, reason: `Check failed: ${e.message}` };
         }
         if (!v?.ok) {
-            log.push({ ...base, status: 'rejected', level: 'warn', highlight: Boolean(ct.highlight), text: describeSafe(registry, c, state, rules, q), reason: v?.reason ?? 'Rejected.' });
+            log.push({ ...base, status: 'rejected', level: 'warn', highlight: Boolean(ct.highlight), text: describeSafe(registry, c, state, rules, q, world), reason: v?.reason ?? 'Rejected.' });
             continue;
         }
         const data = v.data ?? c.data;
-        const text = describeSafe(registry, { ...c, data }, state, rules, q);
+        const text = describeSafe(registry, { ...c, data }, state, rules, q, world);
         try {
             const slice = registry.getSlice(state, mod);
             const next = ct.apply(slice, data, ctx);
@@ -189,14 +194,29 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
     state.hud = hud.hud;
     log.push(...hud.log);
 
+    // The in-world clock (ST-7, P-7a, P-9): each reply's point in in-world time, from its stored HUD
+    // reading and the setting's calendar. Derived here, so swipes, edits and deletes roll it back.
+    state.clock = deriveClock(replies, world);
+    log.push(...state.clock.log);
+    delete state.clock.log;
+
+    // The setting's story state (S-11, ST-8, ST-9): the current space and region from each reply's
+    // HUD Location, the chat's improvised spaces (built per swipe, stored on the reply that first went
+    // there) and your space kind picks. Owned by the spaces module (state.setting).
+    if (registry.get('spaces')) {
+        const sp = deriveSpaces({ chat, replies, setting: world, library: library ?? {}, slice: state.setting, characters: state.roster.characters });
+        state.setting = sp.slice;
+        log.push(...sp.log);
+    }
+
     return { state, log, changeIndex, turnInfo, rules, rulesFor, hudReadings };
 }
 
-function describeSafe(registry, c, state, rules, q) {
+function describeSafe(registry, c, state, rules, q, setting = null) {
     const mod = registry.get(c.module);
     const ct = mod?.changes?.[c.type];
     try {
-        if (ct?.describe) return ct.describe(c.data, { state, rules, turn: q.turn, at: q.at, registry });
+        if (ct?.describe) return ct.describe(c.data, { state, rules, turn: q.turn, at: q.at, registry, setting });
     } catch { /* fall through */ }
     return `${c.module}/${c.type}`;
 }

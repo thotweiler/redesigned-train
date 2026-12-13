@@ -55,15 +55,18 @@ async function init() {
     getSettings();
     const display = installDisplay(engine);
     globalThis.StoryEngine.display = display;
-    createPanel(engine, registry, display);
+    createPanel(engine, display);
 
     eventSource.on(eventTypes.CHAT_CHANGED, async () => {
         engine.onChatChanged();
         try { await engine.loadChatCast(); } catch (e) { console.error(LOG, 'could not load the chat\'s cast', e); }
         scheduleInject();
     });
-    // A new swipe is starting: strip our roll set before ST copies it into the new swipe (notes §3).
-    eventSource.on(eventTypes.MESSAGE_SWIPED, (mesId) => { engine.onSwipeStarted(Number(mesId)); engine.refresh(); });
+    // A new swipe is starting: strip our roll set and space build before ST copies them into the new
+    // swipe (notes §3). Swiping back to an existing swipe brings its own back.
+    eventSource.on(eventTypes.MESSAGE_SWIPED, async (mesId) => { engine.onSwipeStarted(Number(mesId)); await engine.onSwiped(Number(mesId)); });
+    // A deleted reply may leave a later reply as the first to go somewhere: its space is built (SP-6).
+    eventSource.on(eventTypes.MESSAGE_DELETED, () => engine.onMessageDeleted());
     eventSource.on(eventTypes.MESSAGE_RECEIVED, (mesId, type) => engine.onReplyReceived(Number(mesId), type));
     eventSource.on(eventTypes.MESSAGE_EDITED, () => engine.onMessageEdited());
     eventSource.on(eventTypes.GENERATION_ENDED, () => engine.onGenerationEnded());
