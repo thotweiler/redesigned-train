@@ -3,6 +3,8 @@
 
 import { formatValue, parseMeasurement } from '../core/fields.js';
 import { getSettings } from './host.js';
+import { MADE_FROM_LABEL } from '../core/roster.js';
+import { characterCoreInputs } from '../core/core-inputs.js';
 
 const LOG_LIMIT = 300;
 
@@ -146,29 +148,92 @@ export function createPanel(engine, registry, display = null) {
         else toast('warning', `Not changed. ${res.reason ?? ''}`.trim());
     } }, 'Apply');
 
-    // --- Hand-written NPCs ----------------------------------------------------------------
-    const npcText = el('textarea', { class: 'text_pole se-npc-text', rows: '5', placeholder: '[story-engine npc]\nformat: 1\nname: ...\n[/story-engine]' });
-    const npcBtn = el('div', { class: 'menu_button', onclick: async () => {
-        const r = await engine.loadNpcs(npcText.value);
-        const problems = r.notes.filter(n => n.level !== 'info').map(n => n.text);
-        toast(r.added ? 'success' : 'warning', `${r.added} NPC${r.added === 1 ? '' : 's'} added.${problems.length ? ` ${problems.join(' ')}` : ''}`);
-        if (r.added) npcText.value = '';
-    } }, 'Add NPCs');
-    // A characters file: hand-written characters as [story-engine npc] blocks (a cast never holds characters).
+    // --- Profiles file (v0.4.0) ---------------------------------------------------------------
+    // Character, space and item profiles ([story-engine npc], [story-engine space], [story-engine item]),
+    // pasted or from a file. A dice cast never holds characters.
+    const npcText = el('textarea', { class: 'text_pole se-npc-text', id: 'story_engine_profiles_text', rows: '5', placeholder: '[story-engine npc]\nformat: 1\nname: ...\n[/story-engine]' });
+    const profilesResult = el('div', { class: 'se-file-problems', id: 'story_engine_profiles_result' });
+    const diffBox = el('div', { class: 'se-diffs', id: 'story_engine_profile_diffs' });
+    const reportProfiles = (r, from) => {
+        const list = [...r.notes, ...r.problems.filter(p => p.level !== 'info').map(p => ({ level: p.level, text: `${p.where}: ${p.text}` }))];
+        const n = (count, one) => `${count} ${one}${count === 1 ? '' : 's'}`;
+        const parts = [
+            r.added || !(r.unchanged || r.diffs.length || r.spaces || r.items) ? `${n(r.added, 'new character')}` : null,
+            r.unchanged ? `${n(r.unchanged, 'character')} unchanged` : null,
+            r.diffs.length ? `${n(r.diffs.length, 'character')} changed in the file (choose below)` : null,
+            r.spaces ? `${n(r.spaces, 'space')} kept` : null,
+            r.items ? `${n(r.items, 'item')} kept` : null,
+        ].filter(Boolean);
+        const head = r.ok ? `${from}: ${parts.join(', ')}.` : `${from}: nothing loaded.`;
+        profilesResult.replaceChildren(...[el('div', { text: head }),
+            ...list.slice(0, 60).map(p => el('div', { class: `se-problem se-${p.level}`, text: `${p.level === 'error' ? 'Error' : 'Warning'}: ${p.text}` })),
+            list.length > 60 ? el('div', { class: 'se-dim', text: `…and ${list.length - 60} more. Run the validator for the full list.` }) : null].filter(Boolean));
+        toast(r.ok ? 'success' : 'warning', head);
+    };
+    const npcBtn = el('div', { class: 'menu_button', id: 'story_engine_profiles_load', onclick: async () => {
+        const r = await engine.loadProfiles(npcText.value);
+        reportProfiles(r, 'Pasted profiles');
+        if (r.ok) npcText.value = '';
+    } }, 'Load profiles');
     const npcFile = el('input', { type: 'file', accept: '.txt,.md,text/plain', id: 'story_engine_npc_file', class: 'se-file' });
     npcFile.addEventListener('change', async () => {
         const f = npcFile.files?.[0];
         if (!f) return;
         const text = await f.text();
         npcFile.value = '';
-        const r = await engine.loadNpcs(text);
-        const problems = r.notes.filter(n => n.level !== 'info').map(n => n.text);
-        toast(r.added ? 'success' : 'warning', `${r.added} NPC${r.added === 1 ? '' : 's'} added from ${f.name}.${problems.length ? ` ${problems.join(' ')}` : ''}`);
+        reportProfiles(await engine.loadProfiles(text), f.name);
     });
 
+    // --- Setting file (v0.4.0) ---------------------------------------------------------------
+    const settingStatus = el('div', { class: 'se-file-status', id: 'story_engine_setting_status' });
+    const settingProblems = el('div', { class: 'se-file-problems', id: 'story_engine_setting_problems' });
+    const settingSelect = el('select', { class: 'text_pole', id: 'story_engine_setting_select' });
+    const settingFile = el('input', { type: 'file', accept: '.json,application/json', id: 'story_engine_setting_file', class: 'se-file' });
+    const featureBox = el('div', { class: 'se-features', id: 'story_engine_features' });
+    settingFile.addEventListener('change', async () => {
+        const f = settingFile.files?.[0];
+        if (!f) return;
+        const text = await f.text();
+        settingFile.value = '';
+        const r = await engine.importSetting(text);
+        const list = (r.problems ?? []).filter(p => p.level !== 'info');
+        const cmp = r.comparison;
+        const cmpLines = cmp ? [
+            ...cmp.breaking.map(t => ({ level: 'error', text: `Breaks chats: ${t}` })),
+            ...cmp.renamed.map(t => ({ level: 'info', text: `Renamed: ${t}` })),
+            ...cmp.removed.map(t => ({ level: 'info', text: `Removed: ${t}` })),
+        ] : [];
+        settingProblems.replaceChildren(
+            el('div', { text: r.ok ? `${r.name} ${r.replaced ? 'updated' : 'installed'}${list.length ? ` with ${list.length} warning${list.length === 1 ? '' : 's'}` : ''}.` : `Not installed: ${r.refused}` }),
+            ...[...list, ...cmpLines].slice(0, 60).map(p => el('div', { class: `se-problem se-${p.level}`, text: `${p.level === 'error' ? 'Error' : p.level === 'warn' ? 'Warning' : 'Note'}${p.where ? ` (${p.where})` : ''}: ${p.text}` })));
+        if (!r.ok) return toast('error', `Not installed: ${r.refused}`);
+        toast('success', `${r.name} ${r.replaced ? 'updated' : 'installed'}.${engine.chatSetting?.id === r.id ? '' : ' Choose it below to use it in this chat.'}`);
+        settingSelect.value = r.id;
+    });
+    const useSettingBtn = el('div', { class: 'menu_button', id: 'story_engine_setting_use', onclick: async () => {
+        const r = await engine.chooseSetting(settingSelect.value || null);
+        if (!r.ok) return toast('error', r.refused);
+        toast('success', engine.chatSetting ? `This chat now uses ${engine.chatSetting.name}.` : 'This chat now uses no setting file (the built-in default setting).');
+    } }, 'Use in this chat');
+    let removeSettingArmed = null;
+    const removeSettingBtn = el('div', { class: 'menu_button', onclick: async () => {
+        const id = settingSelect.value;
+        if (!id) return;
+        if (removeSettingArmed !== id) {
+            removeSettingArmed = id;
+            removeSettingBtn.textContent = 'Click again to remove';
+            setTimeout(() => { removeSettingArmed = null; removeSettingBtn.textContent = 'Remove'; }, 4000);
+            return;
+        }
+        removeSettingArmed = null;
+        removeSettingBtn.textContent = 'Remove';
+        await engine.removeSetting(id);
+        toast('info', 'Setting file removed.');
+    } }, 'Remove');
+
     // --- Cast file (Phase 2) ----------------------------------------------------------------
-    const castStatus = el('div', { class: 'se-cast-status' });
-    const castProblems = el('div', { class: 'se-cast-problems' });
+    const castStatus = el('div', { class: 'se-cast-status se-file-status', id: 'story_engine_cast_status' });
+    const castProblems = el('div', { class: 'se-cast-problems se-file-problems', id: 'story_engine_cast_problems' });
     const castSelect = el('select', { class: 'text_pole', id: 'story_engine_cast_select' });
     const castFile = el('input', { type: 'file', accept: '.json,application/json', id: 'story_engine_cast_file', class: 'se-file' });
     const showProblems = (title, problems) => {
@@ -349,7 +414,7 @@ export function createPanel(engine, registry, display = null) {
         const name = testName.value.trim();
         if (!name) return;
         const id = `c_${Math.random().toString(36).slice(2, 8)}`;
-        await engine.handChanges([{ module: 'roster', type: 'character.create', data: { id, name, tier: 'extra', origin: { how: 'by-hand' }, src: 'you', fields: {} } }]);
+        await engine.handChanges([{ module: 'roster', type: 'character.create', data: { id, name, madeFrom: 'invented', origin: { how: 'by-hand' }, src: 'you', fields: {} } }]);
         testName.value = '';
     } }, 'Add');
 
@@ -360,7 +425,13 @@ export function createPanel(engine, registry, display = null) {
             el('label', { class: 'se-row' }, 'Token cap for everything injected ', capInput),
             el('label', { class: 'se-row' }, 'Injection depth (0 = right after the last message) ', depthInput)),
         displaySection,
-        section('Cast file',
+        section('Files and features', featureBox),
+        section('Setting file',
+            settingStatus,
+            el('div', { class: 'se-row' }, settingSelect, useSettingBtn, removeSettingBtn),
+            el('label', { class: 'se-row' }, 'Import a setting file: ', settingFile),
+            settingProblems),
+        section('Dice cast file',
             castStatus,
             el('div', { class: 'se-row' }, castSelect, useCastBtn, removeCastBtn),
             el('label', { class: 'se-row' }, 'Import a cast file: ', castFile),
@@ -380,8 +451,10 @@ export function createPanel(engine, registry, display = null) {
             el('div', { class: 'se-row' }, causeInput, applyEdit),
             el('div', { class: 'se-dim', text: 'Rules for this character (fixed, changeable, change-event only). The chat\'s rules win.' }),
             rulesRow),
-        section('Hand-written NPCs', npcText, npcBtn,
-            el('label', { class: 'se-row' }, 'Load a characters file: ', npcFile)),
+        section('Profiles file (characters, spaces, items)', npcText, npcBtn,
+            el('label', { class: 'se-row' }, 'Load a profiles file: ', npcFile),
+            profilesResult,
+            diffBox),
         section('What the narrator gets', injectBox),
         section('Change log (newest first)', logBox),
         el('details', { class: 'se-testing' },
@@ -418,6 +491,40 @@ export function createPanel(engine, registry, display = null) {
                 ? `This chat's cast can't be used: ${cc.refused}`
                 : `This chat uses ${cc.name}${cc.edition ? ` (edition ${cc.edition})` : ''}.${cc.fromCard ? ' (This card\'s usual cast; click "Use in this chat" to keep it.)' : ''}${cc.updated ? ' It was updated since this chat chose it: new characters use the new version; existing ones keep theirs until you click "Update to current cast".' : ''}`;
         buildAskForm();
+
+        // setting file
+        const cs = engine.chatSetting;
+        const settingsInstalled = engine.settingFiles?.list() ?? [];
+        const keepSetting = settingSelect.value;
+        settingSelect.replaceChildren(el('option', { value: '', text: 'none (built-in default setting)' }),
+            ...settingsInstalled.map(x => el('option', { value: x.id, text: `${x.name}${x.edition ? ` (${x.edition})` : ''}` })));
+        settingSelect.value = settingsInstalled.some(x => x.id === keepSetting) ? keepSetting : (cs?.id ?? '');
+        settingStatus.textContent = !cs
+            ? 'No setting file for this chat: it uses the built-in default setting (Los Angeles, California; generic space kinds). A setting file is optional.'
+            : cs.refused
+                ? `This chat's setting file can't be used: ${cs.refused}`
+                : `This chat uses ${cs.name}${cs.edition ? ` (edition ${cs.edition})` : ''}.${cs.fromCard ? ' (This card\'s usual setting file.)' : ''}${cs.updated ? ' It was updated since this chat chose it; renamed ids follow the new edition and removed ones are parked (see the log).' : ''}`;
+
+        // which features work with this chat's files (F-9)
+        const fs = engine.features();
+        featureBox.replaceChildren(
+            el('div', { class: 'se-dim', text: `Loaded: ${[fs.files.cast ? 'dice cast' : null, fs.files.setting ? 'setting file' : null, fs.files.profiles ? 'profiles file' : null].filter(Boolean).join(', ') || 'no files'}.` }),
+            ...fs.features.map(f => el('div', { class: `se-feature se-feature-${f.state}`, 'data-feature': f.id, text: `${f.label}: ${f.text}` })));
+
+        // profiles that changed in a file loaded again (F-24d)
+        const diffs = engine.pendingProfileDiffs();
+        diffBox.replaceChildren(...diffs.map(d => el('div', { class: 'se-diff', 'data-char': d.char },
+            el('div', {}, el('b', { text: d.name }), ' changed in the profiles file:'),
+            ...d.rows.map(row => el('div', { class: 'se-dim', text: `${row.what}: this chat "${row.chat}", file "${row.file}"${row.kept ? ` (kept: ${row.reason})` : ''}` })),
+            el('div', { class: 'se-row' },
+                el('div', { class: 'menu_button se-diff-update', onclick: async () => {
+                    const res = await engine.applyProfileUpdate(d.char);
+                    toast(res.ok ? 'success' : 'warning', res.ok ? `${d.name} updated. Undo it in the log if you change your mind.` : `Not updated. ${res.reason ?? ''}`);
+                } }, 'Update this chat'),
+                el('div', { class: 'menu_button se-diff-keep', onclick: () => {
+                    engine.keepProfile(d.char);
+                    toast('info', `${d.name} kept as in this chat.`);
+                } }, 'Keep')))));
 
         // queue
         const queue = engine.queued();
@@ -478,7 +585,7 @@ export function createPanel(engine, registry, display = null) {
         const traits = Object.entries(c.fields)
             .filter(([k]) => k !== 'body_variation')
             .map(([k, f]) => `${k.replace(/_/g, ' ')}: ${formatValue(f)}${f.src === 'roll' ? ' 🎲' : ''}${f.parts ? ' (+🎲)' : ''}`).join(' · ');
-        const label = c.tier === 'persona' ? 'you' : c.tier;
+        const label = MADE_FROM_LABEL[c.madeFrom] ?? c.madeFrom;
         const present = r.state.scene.present.includes(c.id) ? ' (present)' : '';
         const body = engine.deriveFor(c.id).scale;
         const bodyText = body?.ok
@@ -486,13 +593,13 @@ export function createPanel(engine, registry, display = null) {
             : null;
         const cast = engine.chatCast?.cast;
         const actions = [];
-        if (cast && c.tier === 'extra') {
+        if (cast && c.madeFrom === 'invented') {
             actions.push(el('span', { class: 'se-link', text: 'promote', onclick: async () => {
                 const res = await engine.queueRequest({ promote: c.id, kind: askKind.value || undefined });
                 toast(res.ok ? 'success' : 'warning', res.ok ? `${c.name} will be promoted with your next message.` : res.problems.join(' '));
             } }));
         }
-        if (cast && c.tier === 'rolled' && c.castRef?.kind) {
+        if (cast && c.madeFrom === 'rolled' && c.castRef?.kind) {
             actions.push(el('span', { class: 'se-link', text: 're-roll', onclick: async () => {
                 const res = await engine.reroll(c.id);
                 toast(res.ok ? 'success' : 'warning', res.ok ? `${c.name} re-rolled. Undo it in the log if you want the old roll back.` : res.reason);
@@ -505,11 +612,15 @@ export function createPanel(engine, registry, display = null) {
             } }));
         }
         const ver = c.castRef?.cast ? `${c.castRef.name ?? c.castRef.cast}${c.castRef.edition ? ` ${c.castRef.edition}` : ''}` : null;
+        const core = characterCoreInputs(c).inputs;
+        const coreText = c.madeFrom === 'persona' ? `status ${core.status.value}` : `tier ${core.tier.value} · status ${core.status.value}`;
         return el('div', { class: 'se-char', 'data-char': c.id },
             el('b', { text: c.name }), ` [${label}]${present} `,
             ver ? el('span', { class: 'se-dim', text: `(${ver}) ` }) : null,
             el('span', { class: 'se-dim', text: traits || 'no traits yet' }),
             bodyText ? el('div', { class: 'se-dim se-body', text: bodyText }) : null,
+            el('div', { class: 'se-dim se-core', text: coreText }),
+            c.profileRemoved ? el('div', { class: 'se-dim', text: `Profile removed in ${c.profileRemoved.edition ? `edition ${c.profileRemoved.edition} of ` : ''}${c.profileRemoved.file}: stays in this chat, no longer updated by that file.` }) : null,
             c.rules?.fields ? el('div', { class: 'se-dim', text: `Own rules: ${Object.entries(c.rules.fields).map(([k, x]) => `${k.replace(/_/g, ' ')} ${x.kind === 'changeable' ? 'changeable' : (x.event ? 'change-event only' : 'fixed')}`).join(', ')}` }) : null,
             actions.length ? el('div', { class: 'se-char-actions' }, ...actions.flatMap((a, i) => (i ? [' · ', a] : [a]))) : null);
     }

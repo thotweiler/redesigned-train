@@ -264,18 +264,21 @@ function shape(text) {
  * enough size information for the body math.
  * @returns {Array<{ level: 'error'|'warn'|'info', who: string, text: string }>}
  */
-export function checkBlocksAgainstCast(cast, text, measure = null) {
+export function checkBlocksAgainstCast(cast, text, measure = null, { setting = null } = {}) {
     const out = [];
     const { blocks } = parseBlocks(text);
+    // A setting file may define body plans too (REQUIREMENTS.md F-3b); the dice cast's wins on the same id.
+    const plans = [...Object.values(cast.bodyPlans), ...Object.values(setting?.bodyPlans ?? {}).filter(p => !cast.bodyPlans[p.id])];
+    const where = setting && Object.keys(setting.bodyPlans ?? {}).length ? `${cast.name} or the setting file ${setting.name || setting.id}` : cast.name;
     for (const b of blocks) {
         if (!b.usable) continue;
         const who = `${b.kind === 'persona' ? 'Persona' : 'NPC'} ${b.data.name ?? ''}`.trim();
         const planId = b.data.bodyPlan ? String(b.data.bodyPlan).trim() : '';
-        const bp = planId ? Object.values(cast.bodyPlans).find(p => p.id.toLowerCase() === planId.toLowerCase() || p.name.toLowerCase() === planId.toLowerCase()) : null;
+        const bp = planId ? plans.find(p => p.id.toLowerCase() === planId.toLowerCase() || p.name.toLowerCase() === planId.toLowerCase()) : null;
         if (!planId) out.push({ level: 'warn', who, text: 'No "body plan:" line, so this character is left out of size and visibility math.' });
-        else if (!bp) out.push({ level: 'error', who, text: `Body plan "${planId}" isn't in ${cast.name} (it has: ${Object.values(cast.bodyPlans).map(p => p.id).join(', ')}).` });
+        else if (!bp) out.push({ level: 'error', who, text: `Body plan "${planId}" isn't in ${where} (it has: ${plans.map(p => p.id).join(', ') || 'no body plans'}).` });
         const dims = new Set();
-        for (const p of Object.values(cast.bodyPlans)) for (const d of Object.keys(p.dims)) dims.add(d);
+        for (const p of plans) for (const d of Object.keys(p.dims)) dims.add(d);
         for (const k of Object.keys(b.data.fields)) {
             const key = normalizeFieldName(k);
             if (!cast.traits[key] && !dims.has(key) && key !== 'height') out.push({ level: 'info', who, text: `"${k.replace(/_/g, ' ')}" isn't a trait in ${cast.name}. It is kept and shown, but the cast's rules don't cover it (it is fixed unless the chat says otherwise).` });

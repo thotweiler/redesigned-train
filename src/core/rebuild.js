@@ -8,6 +8,7 @@ import { buildPersonaCharacter } from './persona.js';
 import { getHeader, getRollSet, getTurns, hudReadingFor, isReply, isUserMessage, KEY_READ } from './records.js';
 import { fingerprint } from './util.js';
 import { makeRules } from './rules.js';
+import { editionNotes, resolveProfile, resolveSpaceData } from './setting/editions.js';
 
 /**
  * @param {object} p
@@ -17,9 +18,10 @@ import { makeRules } from './rules.js';
  * @param {{key,name,description}|null} p.persona
  * @param {object|null} p.pendingRollSet a roll set for the reply being generated right now
  * @param {object|null} p.cast           the chat's cast (loadCast().cast), or null
+ * @param {object|null} p.setting        the chat's setting file (loadSetting().setting), or null
  * @returns {{ state, log, changeIndex: Map<string, object>, turnInfo: object[] }}
  */
-export function rebuild({ chat, meta, registry, persona = null, pendingRollSet = null, hudFormat = undefined, cast = null }) {
+export function rebuild({ chat, meta, registry, persona = null, pendingRollSet = null, hudFormat = undefined, cast = null, setting = null }) {
     const header = getHeader(meta);
     const state = registry.initialState();
     // Trait rules: defaults -> cast (as each character got it) -> character -> chat; the chat wins.
@@ -145,7 +147,7 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
             log.push({ ...base, status: 'rejected', level: 'warn', text: `Unknown change type "${c.type}" for ${mod.name ?? mod.id}.` });
             continue;
         }
-        const ctx = { state, rules, rulesFor, turn: q.turn, at: q.at, registry, cast, snapshots: header.snapshots };
+        const ctx = { state, rules, rulesFor, turn: q.turn, at: q.at, registry, cast, snapshots: header.snapshots, origin: c.origin ?? null };
         let v;
         try {
             v = ct.validate(c.data, ctx);
@@ -168,6 +170,8 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
         }
         log.push({ ...base, status: 'applied', level: ct.highlight ? 'event' : 'info', highlight: Boolean(ct.highlight), text, notes: v.notes ?? [] });
     }
+
+    applyEditions(state, setting, log);
 
     // HUD: each reply's stored reading (the values as read when it arrived or was edited). A reply
     // with no reading yet, or whose HUD line changed, is read now with the current format; the
@@ -195,4 +199,43 @@ function describeSafe(registry, c, state, rules, q) {
         if (ct?.describe) return ct.describe(c.data, { state, rules, turn: q.turn, at: q.at, registry });
     } catch { /* fall through */ }
     return `${c.module}/${c.type}`;
+}
+
+/**
+ * New editions of the chat's files (REQUIREMENTS.md F-24a to F-24c, F-24f), resolved when read so the
+ * stored records keep the ids they were written with:
+ * - a hand-written character whose profile id the latest loaded edition of its profiles file lists
+ *   under "removed" stays in play, unchanged (F-24f): it is marked `profileRemoved`
+ *   and the log says so; re-loading the file no longer updates it (the file has no profile with that id);
+ * - setting ids in profiles (faction, conditions, emitter types, ...) and in space profiles (region,
+ *   space kind) follow the setting file's renamedFrom; ids it lists under "removed" are parked (left
+ *   out of the profile code uses, kept in `profileAsWritten`) and logged (F-24c).
+ */
+function applyEditions(state, setting, log) {
+    const files = state.files?.profiles ?? {};
+    for (const c of Object.values(state.roster.characters)) {
+        if (c.madeFrom !== 'hand-written' || !c.profileId) continue;
+        const f = files[c.profileFile ?? ''];
+        if (!f || !(f.removed ?? []).includes(c.profileId)) continue;
+        const label = f.name || f.id;
+        c.profileRemoved = { file: label, edition: f.edition ?? '' };
+        log.push({ kind: 'edition', level: 'info', at: null, text: `${c.name}'s profile "${c.profileId}" was removed in ${f.edition ? `edition ${f.edition} of ` : ''}the profiles file "${label}". ${c.name} stays in this chat as written; re-loading that file no longer updates ${c.name}.` });
+    }
+    if (!setting || setting.builtIn) return;
+    for (const c of Object.values(state.roster.characters)) {
+        if (!c.profile) continue;
+        const r = resolveProfile(c.profile, setting);
+        if (!r.renamed.length && !r.parked.length) continue;
+        c.profileAsWritten = c.profile;
+        c.profile = r.profile;
+        for (const n of editionNotes(c.name, r, setting)) log.push({ kind: 'edition', level: n.level, at: null, text: n.text });
+    }
+    for (const f of Object.values(files)) {
+        for (const [id, sp] of Object.entries(f.spaces ?? {})) {
+            const r = resolveSpaceData(sp, setting);
+            if (!r.renamed.length && !r.parked.length) continue;
+            f.spaces[id] = { ...r.data, asWritten: sp };
+            for (const n of editionNotes(`The space ${sp.name ?? id}`, r, setting)) log.push({ kind: 'edition', level: n.level, at: null, text: n.text });
+        }
+    }
 }

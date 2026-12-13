@@ -68,7 +68,7 @@ export const diceModule = {
                         id,
                         name: named ? item.specifics.name.trim() : `New ${kindName.toLowerCase()}${(item.count ?? 1) > 1 ? ` ${i + 1}` : ''}`,
                         placeholder: !named,
-                        tier: 'rolled',
+                        madeFrom: 'rolled',
                         origin: { how: 'requested' },
                         src: 'you',
                         castRef: castRefFor(cast, ctx.castHash, item.kind),
@@ -139,7 +139,7 @@ export const diceModule = {
 function fromYourPersona(ctx, traits) {
     const out = {};
     if (!traits?.length) return out;
-    const me = Object.values(ctx.state.roster.characters).find(c => c.tier === 'persona');
+    const me = Object.values(ctx.state.roster.characters).find(c => c.madeFrom === 'persona');
     for (const t of traits) {
         const f = me?.fields?.[t];
         if (!f || f.value === undefined || f.value === null || f.value === '') continue;

@@ -5,17 +5,24 @@
 /** Module ids reserved for planned modules: id -> what it is. */
 export const RESERVED_MODULES = Object.freeze({
     contact: 'Contact & senses (planned, after Phase 4b)',
+    spaces: 'Spaces (Phase 2b; in-story changes to spaces in Phase 3)',
 });
 
 /** Per-turn fields (Phase 3 utility-call output) reserved for a planned module: field -> module id. */
 export const RESERVED_TURN_FIELDS = Object.freeze({
     contact: 'contact',
     emissions: 'contact',
+    // In-story changes to spaces (REQUIREMENTS.md US-31, SP-15a to SP-15e; 2026-12-13).
+    spaceChanges: 'spaces',
 });
 
-/** Cast keys kept unread until their module arrives: where -> { key: module name }. */
+/**
+ * Dice cast keys kept unread until their module arrives: where -> { key: module name }.
+ * The top-level `fronts` and `contact` sections moved to the setting file (REQUIREMENTS.md F-7,
+ * 2026-12-13): a dice cast that still has one loads with a warning (src/core/cast/load.js).
+ */
 export const RESERVED_CAST_KEYS = Object.freeze({
-    top: Object.freeze({ fronts: 'the Timer module', contact: 'the Contact & senses module' }),
+    top: Object.freeze({}),
     bodyPlan: Object.freeze({ contact: 'the Contact & senses module' }),
 });
 

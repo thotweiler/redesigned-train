@@ -50,6 +50,10 @@ export function getHeader(meta) {
             fieldRules: h?.settings?.fieldRules ?? null,
         },
         cast: h?.cast && typeof h.cast.id === 'string' ? { id: h.cast.id, hash: typeof h.cast.hash === 'string' ? h.cast.hash : null } : null,
+        // The chat's setting file (a per-chat setting, S-8), like the cast: { id, hash } or null.
+        // { none: true }: this chat chose no setting file (the built-in default setting), so the card's
+        // default setting file is not used either.
+        setting: h?.setting?.none === true ? { none: true } : (h?.setting && typeof h.setting.id === 'string' ? { id: h.setting.id, hash: typeof h.setting.hash === 'string' ? h.setting.hash : null } : null),
         snapshots: h?.snapshots && typeof h.snapshots === 'object' ? h.snapshots : {},
         queue: h?.queue && Array.isArray(h.queue.items) ? { chatId: h.queue.chatId ?? null, items: h.queue.items } : { chatId: null, items: [] },
     };

@@ -16,10 +16,12 @@
 //   castIO?: CastStore io (src/core/cast/store.js)  where cast files live (Phase 2)
 //   getCardCast?(): string|null,          the current card's default cast id
 //   setCardCast?(castId): Promise<void>,  remember a cast as the current card's default
+//   settingIO?: the same io shape, for setting files (v0.4.0, REQUIREMENTS.md F-3a)
+//   getCardSetting?(): string|null,       the current card's default setting file id
+//   setCardSetting?(id): Promise<void>,   remember a setting file as the current card's default
 // }
 
 import { assemble, collectLines } from './inject.js';
-import { npcBlocksToChanges } from './persona.js';
 import {
     addHandChanges, addTurn, ensureHeader, getHeader, getQueue, getRollSet, getTurns, isReply, isUserMessage,
     lastReplyIndex, lastUserIndex, removeHandChange, RECORD_VERSION, setRollSet, storeHudReadings, stripRollSet, targetTurnForReply,
@@ -28,7 +30,13 @@ import { rebuild } from './rebuild.js';
 import { BLOCK_FORMAT } from './blocks.js';
 import { fingerprint, makeId } from './util.js';
 import { stripTagsForPrompt } from './display.js';
-import { CastStore } from './cast/store.js';
+import { CastStore, settingFileName } from './cast/store.js';
+import { builtInSetting, loadSetting, SETTING_FORMAT } from './setting/load.js';
+import { compareSettings } from './setting/editions.js';
+import { checkProfilesAgainst, characterProfileId, profileDiff, readProfilesFile } from './profiles.js';
+import { NO_HEADER, profilesFileKey } from './files.js';
+import { featureStatus } from './features.js';
+import { fieldRule } from './fields.js';
 import { CAST_FORMAT } from './cast/load.js';
 import { castSnapshot } from './cast/basis.js';
 import { basisForValues, rollCharacter } from './cast/roll.js';
@@ -48,6 +56,13 @@ export class Engine {
         this.casts = host.castIO ? new CastStore(host.castIO) : null;
         /** The current chat's cast: { id, hash, cast, name, edition, updated, fromCard, refused } | null */
         this.chatCast = null;
+        this.settingFiles = host.settingIO
+            ? new CastStore(host.settingIO, { load: loadSetting, pick: r => r.setting, fileName: settingFileName, label: 'setting file', where: 'Setting file' })
+            : null;
+        /** The current chat's setting file: { id, hash, setting, name, edition, updated, fromCard, refused, problems } | null */
+        this.chatSetting = null;
+        /** Characters whose profile changed in a profiles file loaded again: waiting for "update this chat" or "keep" (F-24d). */
+        this.profileDiffs = { chatId: null, items: [] };
     }
 
     onUpdate(fn) {
@@ -79,6 +94,7 @@ export class Engine {
             persona: this.host.getPersona(),
             pendingRollSet: withPending ? this.pending?.rollSet ?? null : null,
             cast: this.chatCast?.cast ?? null,
+            setting: this.chatSetting?.setting ?? null,
         });
         this.emit();
         return this.last;
@@ -296,6 +312,8 @@ export class Engine {
     onChatChanged() {
         this.pending = null;
         this.chatCast = null;
+        this.chatSetting = null;
+        this.profileDiffs = { chatId: null, items: [] };
         this.keepHudReadings();
         this.refresh();
     }
@@ -303,6 +321,7 @@ export class Engine {
     /** Load the current chat's cast (or its card's default), then rebuild. Call after a chat change. */
     async loadChatCast() {
         this.chatCastFor = this.host.getChatId();
+        await this.loadChatSetting({ refresh: false });
         if (!this.casts) {
             this.chatCast = null;
             return null;
@@ -378,25 +397,135 @@ export class Engine {
     }
 
     /**
-     * Add hand-written characters (pasted, or a characters file: [story-engine npc] blocks). A cast
-     * never holds characters. With a cast in this chat, each joins with its own copy of the cast's
-     * body settings for its values (a dog's tail, a species' density), like a rolled character; later
-     * cast edits reach it only through "Update to current cast".
+     * Load a profiles file (pasted, or a file): [story-engine npc] character profiles, [story-engine space]
+     * space profiles and [story-engine item] item profiles, with an optional [story-engine profiles]
+     * header (REQUIREMENTS.md F-4a to F-4c, F-24). A dice cast never holds characters.
+     *
+     * One hand change on your latest message: new characters join, and the file's header, spaces and
+     * items are kept for this chat. A character already in the chat from this file (matched by profile
+     * id, following the header's "renamed from") is not changed: its differences are listed in
+     * `diffs`, and you pick "update this chat" (applyProfileUpdate) or "keep" (keepProfile) for each.
+     * With a dice cast in this chat, each new character joins with its own copy of the cast's body
+     * settings for its values, like a rolled character.
+     * @returns {Promise<{ ok, added, unchanged, diffs, spaces, items, problems, notes, file }>}
      */
-    async loadNpcs(text) {
-        if (this.casts && this.chatCastFor !== this.host.getChatId()) await this.loadChatCast();
-        const names = Object.values(this.last?.state.roster.characters ?? {}).map(c => c.name);
-        const { changes, notes } = npcBlocksToChanges(text, this.host.rng, names);
+    async loadProfiles(text) {
+        if (this.chatCastFor !== this.host.getChatId()) await this.loadChatCast();
+        const file = readProfilesFile(text);
+        const setting = this.settingNow();
         const cc = this.chatCast;
-        if (cc?.cast && !cc.fromCard) {
-            this.ensureSnapshot();
-            for (const c of changes) {
+        const problems = [...file.problems, ...checkProfilesAgainst(file, setting, cc?.cast ?? null)];
+        const notes = [];
+        const usable = list => list.filter(e => e.usable && e.id);
+        const chars = usable(file.characters);
+        const spaces = usable(file.spaces);
+        const items = usable(file.items);
+        const fileInfo = { id: file.header?.id ?? null, name: file.header?.name ?? '', edition: file.header?.edition ?? '' };
+        if (!chars.length && !spaces.length && !items.length) {
+            return { ok: false, added: 0, unchanged: 0, diffs: [], spaces: 0, items: 0, problems, notes, file: fileInfo };
+        }
+        const key = profilesFileKey(file.header);
+        const state = this.refresh({ withPending: false }).state;
+        const known = Object.values(state.roster.characters);
+        const renamedFrom = file.header?.renamedFrom ?? {};   // old id -> new id
+        const changes = [];
+        const diffs = [];
+        const added = [];
+        let unchanged = 0;
+        const taken = new Set(known.map(c => c.name.toLowerCase()));
+        for (const e of chars) {
+            const match = known.find(c => c.madeFrom === 'hand-written' && [e.id].includes(renamedFrom[characterProfileId(c)] ?? characterProfileId(c)));
+            if (match) {
+                if (match.profileFile && match.profileFile !== key && key !== NO_HEADER && match.profileFile !== NO_HEADER) {
+                    notes.push({ level: 'warn', text: `${e.data.name} is already in this chat from the profiles file "${match.profileFile}"; skipped.` });
+                    continue;
+                }
+                const rules = this.last.rulesFor?.(match.id) ?? this.last.rules;
+                const rows = profileDiff(match, e.data, f => { const r = fieldRule(rules, f); return r.kind === 'changeable' ? 'changeable' : (r.event ? 'event' : 'fixed'); });
+                const renamed = characterProfileId(match) !== e.id ? characterProfileId(match) : null;
+                if (renamed) rows.unshift({ what: 'profile id', chat: renamed, file: e.id, kept: false, reason: 'renamed in this edition' });
+                if (rows.length) diffs.push({ char: match.id, name: match.name, profileId: e.id, fileKey: key, rows, data: e.data });
+                else unchanged++;
+                continue;
+            }
+            if (taken.has(e.data.name.toLowerCase())) {
+                notes.push({ level: 'warn', text: `${e.data.name} is already in this chat (not from a profiles file); skipped.` });
+                continue;
+            }
+            taken.add(e.data.name.toLowerCase());
+            const c = { module: 'roster', type: 'character.create', data: {
+                id: makeId('c', this.host.rng),
+                name: e.data.name,
+                aliases: e.data.aliases,
+                madeFrom: 'hand-written',
+                origin: { how: 'hand-written' },
+                src: 'authored',
+                fields: profileFields(e.data),
+                profileId: e.id,
+                profileFile: key,
+                ...(Object.keys(e.data.profile ?? {}).length ? { profile: e.data.profile } : {}),
+            } };
+            if (cc?.cast && !cc.fromCard) {
+                this.ensureSnapshot();
                 c.data.castRef = { cast: cc.cast.id, name: cc.cast.name, kind: null, edition: cc.cast.edition || null, hash: cc.hash };
                 c.data.basis = basisForValues(cc.cast, null, c.data.fields ?? {});
             }
+            changes.push(c);
+            added.push(e.data.name);
         }
-        if (changes.length) await this.handChanges(changes);
-        return { added: changes.length, notes };
+        changes.unshift({ module: 'files', type: 'profiles.loaded', data: {
+            file: { ...fileInfo, renamedFrom, removed: file.header?.removed ?? [] },
+            characters: chars.map(e => e.id),
+            spaces: spaces.map(e => ({ ...e.data, id: e.id })),
+            items: items.map(e => ({ ...e.data, id: e.id })),
+        } });
+        await this.handChanges(changes);
+        this.profileDiffs = { chatId: this.host.getChatId(), items: diffs };
+        this.emit();
+        return { ok: true, added: added.length, addedNames: added, unchanged, diffs, spaces: spaces.length, items: items.length, problems, notes, file: fileInfo };
+    }
+
+    /** Old name, kept for the test harness: load a characters file. Returns { added, notes }. */
+    async loadNpcs(text) {
+        const r = await this.loadProfiles(text);
+        const notes = [...r.notes, ...r.problems.filter(p => p.level !== 'info').map(p => ({ level: p.level, text: `${p.where}: ${p.text}` }))];
+        if (!r.ok && !r.problems.length) notes.push({ level: 'error', text: 'No [story-engine npc] blocks found.' });
+        if (r.ok && !r.added && !r.diffs.length && r.unchanged) for (const d of [r.unchanged]) notes.push({ level: 'warn', text: `${d} character${d === 1 ? ' is' : 's are'} already in this chat; skipped.` });
+        return { added: r.added, notes, diffs: r.diffs };
+    }
+
+    /** Characters waiting for "update this chat" or "keep" after a profiles file was loaded again. */
+    pendingProfileDiffs() {
+        return this.profileDiffs.chatId === this.host.getChatId() ? this.profileDiffs.items : [];
+    }
+
+    /** "Update this chat" (F-24d): the character takes the profile's values, as one hand change. */
+    async applyProfileUpdate(charId) {
+        const d = this.pendingProfileDiffs().find(x => x.char === charId);
+        if (!d) return { ok: false, reason: 'There is no waiting update for that character.' };
+        const c = this.last?.state.roster.characters[charId];
+        if (!c) return { ok: false, reason: 'That character is no longer in this chat.' };
+        const fileFields = profileFields(d.data);
+        const set = {};
+        for (const [k, f] of Object.entries(fileFields)) if (JSON.stringify(c.fields[k]?.value) !== JSON.stringify(f.value) || c.fields[k]?.src !== 'authored') set[k] = f;
+        const remove = Object.keys(c.fields).filter(k => c.fields[k].src === 'authored' && !fileFields[k]);
+        // The profile keys are sent only when they differ, so the log names only what changed.
+        const profile = d.data.profile ?? {};
+        const profileChanged = JSON.stringify(profile) !== JSON.stringify(c.profile ?? {});
+        const res = await this.handEdit({ module: 'roster', type: 'character.profileUpdate', data: {
+            char: charId, set, remove, name: d.data.name, aliases: d.data.aliases ?? [], ...(profileChanged ? { profile } : {}), profileId: d.profileId, profileFile: d.fileKey,
+        } });
+        this.profileDiffs.items = this.profileDiffs.items.filter(x => x.char !== charId);
+        this.emit();
+        return res;
+    }
+
+    /** "Keep" (F-24d): the character stays as it is in this chat. Nothing is recorded. */
+    keepProfile(charId) {
+        const before = this.profileDiffs.items.length;
+        this.profileDiffs.items = this.profileDiffs.items.filter(x => x.char !== charId);
+        this.emit();
+        return before !== this.profileDiffs.items.length;
     }
 
     async setModuleEnabled(id, on) {
@@ -418,12 +547,120 @@ export class Engine {
         await this.inject();
     }
 
+    // ---- Setting files (v0.4.0) --------------------------------------------------------------
+
+    /** The setting this chat uses: its setting file, or the built-in default setting (F-9). */
+    settingNow() {
+        return this.chatSetting?.setting ?? builtInSetting();
+    }
+
+    /** Load the current chat's setting file (or its card's default), like loadChatCast. */
+    async loadChatSetting({ refresh = true } = {}) {
+        this.chatSettingFor = this.host.getChatId();
+        if (!this.settingFiles) {
+            this.chatSetting = null;
+            return null;
+        }
+        const header = getHeader(this.host.getMeta());
+        let ref = header.setting?.none ? null : header.setting;
+        let fromCard = false;
+        if (!ref && !header.setting?.none) {
+            const id = this.host.getCardSetting?.() ?? null;
+            if (id && this.settingFiles.get(id)) {
+                ref = { id, hash: null };
+                fromCard = true;
+            }
+        }
+        if (!ref) {
+            this.chatSetting = null;
+            if (refresh) this.refresh();
+            return null;
+        }
+        const r = await this.settingFiles.load(ref.id, ref.hash);
+        this.chatSetting = r.ok
+            ? { id: ref.id, hash: r.hash, setting: r.setting, name: r.setting.name, edition: r.setting.edition, updated: Boolean(r.updated), fromCard, refused: null, problems: r.problems }
+            : { id: ref.id, hash: null, setting: null, name: ref.id, edition: '', updated: false, fromCard, refused: r.refused, problems: r.problems ?? [] };
+        if (fromCard && r.ok && lastUserIndex(this.host.getChat()) === -1) {
+            const h = ensureHeader(this.host.getMeta());
+            h.setting = { id: ref.id, hash: r.hash };
+            await this.host.saveMeta();
+        }
+        if (refresh) this.refresh();
+        return this.chatSetting;
+    }
+
+    /**
+     * Install a setting file. Errors refuse it; warnings don't. Installing a new edition of an
+     * installed setting file also compares the two editions (F-24e).
+     * @returns {Promise<{ ok, id?, name?, hash?, problems, refused?, replaced?, comparison? }>}
+     */
+    async importSetting(text) {
+        if (!this.settingFiles) return { ok: false, refused: 'Setting files can\'t be stored here.', problems: [] };
+        let prev = null;
+        try {
+            const raw = JSON.parse(text);
+            if (raw && typeof raw.id === 'string' && this.settingFiles.get(raw.id)) prev = await this.settingFiles.load(raw.id);
+        } catch { /* the import reports it */ }
+        const r = await this.settingFiles.import(text);
+        if (r.ok && prev?.ok && r.replaced) {
+            const now = await this.settingFiles.load(r.id);
+            if (now.ok) r.comparison = compareSettings(prev.setting, now.setting);
+        }
+        if (r.ok && this.chatSetting?.id === r.id) await this.loadChatSetting();
+        else this.emit();
+        return r;
+    }
+
+    async removeSetting(id) {
+        const ok = await this.settingFiles?.remove(id);
+        if (this.chatSetting?.id === id) await this.loadChatSetting();
+        else this.emit();
+        return ok;
+    }
+
+    /**
+     * Use a setting file in this chat (null: no setting file, the built-in default setting), and make
+     * it the card's default for new chats.
+     */
+    async chooseSetting(id) {
+        const h = ensureHeader(this.host.getMeta());
+        if (!id) {
+            h.setting = { none: true };
+            this.chatSetting = null;
+            this.chatSettingFor = this.host.getChatId();
+            await this.host.setCardSetting?.(null);
+            await this.host.saveMeta();
+            await this.inject();
+            return { ok: true };
+        }
+        const r = await this.settingFiles?.load(id, null);
+        if (!r?.ok) return { ok: false, refused: r?.refused ?? 'No setting file store.' };
+        this.chatSetting = { id, hash: r.hash, setting: r.setting, name: r.setting.name, edition: r.setting.edition, updated: false, fromCard: false, refused: null, problems: r.problems };
+        this.chatSettingFor = this.host.getChatId();
+        h.setting = { id, hash: r.hash };
+        await this.host.setCardSetting?.(id);
+        await this.host.saveMeta();
+        await this.inject();
+        return { ok: true };
+    }
+
+    /** Which files this chat has loaded, and which features work with them (F-9). */
+    features() {
+        const state = this.last?.state ?? this.refresh().state;
+        const cast = this.chatCast?.cast ?? null;
+        const setting = this.chatSetting?.setting ?? null;
+        const profiles = Object.keys(state.files?.profiles ?? {}).length > 0
+            || Object.values(state.roster.characters).some(c => c.madeFrom === 'hand-written');
+        const bodyPlans = Object.keys(cast?.bodyPlans ?? {}).length + Object.keys(setting?.bodyPlans ?? {}).length > 0;
+        return { files: { cast: Boolean(cast), setting: Boolean(setting), profiles }, features: featureStatus({ cast: Boolean(cast), setting: Boolean(setting), profiles, bodyPlans }) };
+    }
+
     // ---- Casts (Phase 2) ---------------------------------------------------------------------
 
     /** What modules get about the chat's cast. */
     castCtx() {
         const header = getHeader(this.host.getMeta());
-        return { cast: this.chatCast?.cast ?? null, castHash: this.chatCast?.hash ?? null, snapshots: header.snapshots };
+        return { cast: this.chatCast?.cast ?? null, castHash: this.chatCast?.hash ?? null, snapshots: header.snapshots, setting: this.chatSetting?.setting ?? null };
     }
 
     /** Keep this cast version's rules and body plans in the chat (once per version). */
@@ -585,8 +822,8 @@ export class Engine {
     deriveFor(charId) {
         const c = this.last?.state.roster.characters[charId];
         if (!c) return {};
-        const { cast, snapshots } = this.castCtx();
-        return this.registry.derive(c, { cast, snapshots });
+        const { cast, snapshots, setting } = this.castCtx();
+        return this.registry.derive(c, { cast, snapshots, setting });
     }
 
     // ---- Copy state + log ------------------------------------------------------------------
@@ -600,12 +837,16 @@ export class Engine {
         lines.push(`Extension ${v.extension} | SillyTavern ${v.sillyTavern} | block format ${BLOCK_FORMAT} | record format ${RECORD_VERSION}`);
         const cc = this.chatCast;
         lines.push(`Cast: ${cc ? `${cc.name} (${cc.id}${cc.edition ? `, edition ${cc.edition}` : ''}, ${cc.hash ?? 'not loaded'}${cc.refused ? `, REFUSED: ${cc.refused}` : ''})` : '(none)'} | cast format ${CAST_FORMAT}`);
+        const cs = this.chatSetting;
+        lines.push(`Setting file: ${cs ? `${cs.name} (${cs.id}${cs.edition ? `, edition ${cs.edition}` : ''}, ${cs.hash ?? 'not loaded'}${cs.refused ? `, REFUSED: ${cs.refused}` : ''})` : '(none: built-in default setting)'} | setting file format ${SETTING_FORMAT}`);
+        const pf = Object.values(r.state.files?.profiles ?? {});
+        lines.push(`Profiles files: ${pf.length ? pf.map(f => `${f.name || f.id || 'no header'}${f.edition ? ` (edition ${f.edition})` : ''}`).join(', ') : '(none)'}`);
         lines.push(`Chat: ${this.host.getChatId() ?? '(unknown)'} | messages: ${chat.length} | last reply: #${lastReplyIndex(chat)}`);
         lines.push(`Injection: ${this.lastInjection.tokens} tokens (cap ${this.host.getSettings().tokenCap}), ${this.lastInjection.kept.length} lines kept, ${this.lastInjection.dropped.length} left out`);
         lines.push('');
         lines.push('--- State ---');
         const hdr = getHeader(this.host.getMeta());
-        lines.push(JSON.stringify({ state: r.state, turns: r.turnInfo, settings: hdr.settings, cast: hdr.cast, queue: hdr.queue.items, snapshots: Object.keys(hdr.snapshots) }, null, 2));
+        lines.push(JSON.stringify({ state: r.state, turns: r.turnInfo, settings: hdr.settings, cast: hdr.cast, setting: hdr.setting, queue: hdr.queue.items, snapshots: Object.keys(hdr.snapshots) }, null, 2));
         lines.push('');
         lines.push('--- Injected text ---');
         lines.push(this.lastInjection.text || '(nothing)');
@@ -618,4 +859,13 @@ export class Engine {
         }
         return lines.join('\n');
     }
+}
+
+/** A profile block's values as authored traits (F-15a). */
+function profileFields(data) {
+    const fields = {};
+    for (const [k, f] of Object.entries(data?.fields ?? {})) fields[k] = { ...f, src: 'authored', turn: null };
+    if (data?.bodyPlan) fields.body_plan = { value: data.bodyPlan, src: 'authored', turn: null };
+    if (data?.features?.length) fields.features = { value: data.features, src: 'authored', turn: null };
+    return fields;
 }

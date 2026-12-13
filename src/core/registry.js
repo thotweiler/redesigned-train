@@ -5,7 +5,7 @@
 //   version: 1,
 //   name: 'Relationships',        // shown in the panel
 //   core: false,                  // core modules own a top-level slice (roster, scene)
-//   slice: 'roster',              // core only: which top-level slice it owns
+//   slice: 'roster',              // core only: which top-level slice it owns (roster, scene, files)
 //   reads: ['roster', 'scene'],   // documentation of what it reads (read-only)
 //   perChat: { default: true, label: '...' },   // optional per-chat on/off switch
 //   initialState: () => ({}),
@@ -64,7 +64,7 @@ export class Registry {
 
     /** A fresh state with every module's initial slice. */
     initialState() {
-        const state = { roster: { characters: {} }, scene: { present: [], location: null }, hud: null, modules: {} };
+        const state = { roster: { characters: {} }, scene: { present: [], location: null }, files: { profiles: {} }, hud: null, modules: {} };
         for (const m of this.modules.values()) {
             const init = typeof m.initialState === 'function' ? m.initialState() : {};
             if (m.core) state[m.slice] = init;
@@ -114,7 +114,7 @@ export function validateDefinition(def) {
     if (!def || typeof def !== 'object') return ['The definition must be an object.'];
     if (typeof def.id !== 'string' || !ID_RE.test(def.id)) p.push('id must be lowercase letters, digits and dashes, starting with a letter.');
     if (!Number.isInteger(def.version) || def.version < 1) p.push('version must be a whole number, 1 or more.');
-    if (def.core && !['roster', 'scene', 'core'].includes(def.slice)) p.push('core modules must name their slice: roster, scene or core.');
+    if (def.core && !['roster', 'scene', 'files', 'core'].includes(def.slice)) p.push('core modules must name their slice: roster, scene, files or core.');
     if (def.initialState !== undefined && typeof def.initialState !== 'function') p.push('initialState must be a function.');
     if (def.changes !== undefined) {
         if (typeof def.changes !== 'object') p.push('changes must be an object of change types.');

@@ -2,6 +2,7 @@
 
 import { Registry } from './core/registry.js';
 import { rosterModule, sceneModule } from './core/roster.js';
+import { filesModule } from './core/files.js';
 import { testModule } from './modules/test/index.js';
 import { scaleModule } from './modules/scale/index.js';
 import { diceModule } from './modules/dice/index.js';
@@ -10,6 +11,7 @@ export function createRegistry(extraModules = []) {
     const registry = new Registry();
     registry.register(rosterModule);
     registry.register(sceneModule);
+    registry.register(filesModule);
     registry.register(scaleModule);
     registry.register(diceModule);
     registry.register(testModule);

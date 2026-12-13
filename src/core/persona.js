@@ -8,11 +8,13 @@ export function personaId(personaKey) {
     return `p_${String(personaKey ?? 'default')}`;
 }
 
+// Profiles and the persona block are authored (REQUIREMENTS.md F-15a): below the player's own changes
+// ("you"), above the story and the dice.
 function blockFields(data) {
     const fields = {};
-    for (const [k, f] of Object.entries(data.fields)) fields[k] = { ...f, src: 'you', turn: null };
-    if (data.bodyPlan) fields.body_plan = { value: data.bodyPlan, src: 'you', turn: null };
-    if (data.features.length) fields.features = { value: data.features, src: 'you', turn: null };
+    for (const [k, f] of Object.entries(data.fields)) fields[k] = { ...f, src: 'authored', turn: null };
+    if (data.bodyPlan) fields.body_plan = { value: data.bodyPlan, src: 'authored', turn: null };
+    if (data.features.length) fields.features = { value: data.features, src: 'authored', turn: null };
     return fields;
 }
 
@@ -31,7 +33,7 @@ export function buildPersonaCharacter(persona) {
         v: CHARACTER_VERSION,
         name,
         aliases: [],
-        tier: 'persona',
+        madeFrom: 'persona',
         origin: { how: 'persona', turn: null },
         castRef: null,
         fields: {},
@@ -55,6 +57,7 @@ export function buildPersonaCharacter(persona) {
     if (b.data.name) character.name = b.data.name;
     character.aliases = b.data.aliases;
     character.fields = blockFields(b.data);
+    if (Object.keys(b.data.profile).length) character.profile = b.data.profile;
     return { character, notes };
 }
 
@@ -88,10 +91,11 @@ export function npcBlocksToChanges(text, rng, existingNames = []) {
                 id: makeId('c', rng),
                 name: b.data.name,
                 aliases: b.data.aliases,
-                tier: 'hand-written',
+                madeFrom: 'hand-written',
                 origin: { how: 'hand-written' },
-                src: 'you',
+                src: 'authored',
                 fields: blockFields(b.data),
+                ...(Object.keys(b.data.profile).length ? { profile: b.data.profile } : {}),
             },
         });
     }

@@ -6,23 +6,39 @@ message that caused it, so swipes, edits, deletes and branches keep it right aut
 Before the narrator writes, it adds a few short factual lines to the prompt, under a hard token
 cap.
 
-**Version 0.3.0** adds casts and a dice roller to the foundation and the in-chat display. What
-you get:
+**Version 0.4.0** adds setting files and profiles files to the dice casts, the foundation and the
+in-chat display. A setting can use any mix of three files, or none:
 
-- **Casts and the dice.** A cast file is a setting's character generator: species, body plans,
-  traits, word lists, variants and what you can ask for. It holds no characters; characters are
-  what rolling it makes, kept per chat. Import one in the panel's **Cast file** section
-  and use it in a chat. Ask for characters under **Ask for characters** (a kind, how many, and
-  anything you want fixed, such as a breed, a year or a height limit). They are rolled when you
-  send your next message, offline and at no token cost, and the narrator gets a short arrival
-  note to introduce them. Swiping the reply re-rolls them; swiping back restores the first roll.
-  Extras can be promoted to full characters; any rolled character can be re-rolled, with one
-  undo.
+- **Dice cast** (character generator): species, body plans, traits, word lists, variants and what
+  you can ask for. It holds no characters; characters are what rolling it makes, kept per chat.
+- **Setting file** (everything setting-wide): the calendar and seasons, times of day, size
+  classes, space kinds, regions, factions, secrets, relationship settings, conditions and plot.
+  Optional: without one, Story Engine uses a built-in default setting.
+- **Profiles file** (hand-written records): character profiles, space profiles for permanent
+  places, and item profiles, as `.txt` blocks.
+
+What you get:
+
+- **Files and features.** The panel lists which files the chat has and, for each feature,
+  whether it works or which file it still needs.
+- **Setting files** are imported in the panel's **Setting file** section, checked, kept in
+  SillyTavern's user files folder and chosen per chat. This version reads, checks and keeps them;
+  spaces come into play in 0.4.1, and the lines that tell the narrator about them in 0.4.2.
+- **Profiles files** are loaded under **Profiles file (characters, spaces, items)**. Hand-written
+  characters join the chat. Loading a new edition of the file lists each character whose profile
+  changed, and you choose **Update this chat** or **Keep** for each. A character whose profile is
+  removed stays in the chat as it is.
+- **The dice.** Import a dice cast under **Dice cast file** and use it in a chat. Ask for
+  characters under **Ask for characters** (a character kind, how many, and anything you want
+  fixed, such as a breed, a year or a height limit). They are rolled when you send your next
+  message, offline and at no token cost, and the narrator gets a short arrival note to introduce
+  them. Swiping the reply re-rolls them; swiping back restores the first roll. Extras can be
+  promoted to major characters; any rolled character can be re-rolled, with one undo.
 - **Body sizes.** Each character's sizes (height, length, shoulder width, tail and so on) are
-  worked out from their weight and body plan using the cast's numbers. Nothing is stored, so a
-  change of weight updates everything.
-- **Characters keep their own copy of the cast.** Editing a cast never changes characters you
-  already have; each has an "update to current cast" link when you want it to.
+  worked out from their weight and body plan. Nothing is stored, so a change of weight updates
+  everything.
+- **Characters keep their own copy of the dice cast.** Editing a dice cast never changes
+  characters you already have; each has an "update to current cast" link when you want it to.
 
 - **A HUD bar at the top of each reply**, drawn from the HUD line: date and time, location, a
   weather icon with the weather and temperature, and the season. The sun icon becomes a moon at
@@ -36,15 +52,15 @@ you get:
   line. Story Engine reads it (with code, not an AI) and tells the narrator where the clock
   stands before the next reply. Out-of-character replies skip the HUD; the last values carry
   forward.
-- **Your character and hand-written NPCs** as structured records, from a short block in your
-  persona description and blocks you paste into the panel.
-- **A state and log panel** (Extensions drawer > Story Engine): the cast, the HUD, what the
+- **Your character and hand-written characters** as structured records, from a short block in
+  your persona description and from profiles files.
+- **A state and log panel** (Extensions drawer > Story Engine): the files, the HUD, what the
   narrator is being told, and a change log you can undo from. "Copy state + log" copies it all
   for a bug report.
 
-Coming next, as separate modules: a per-turn reading of the story (asking for characters in
-plain English, who is present), character cards, scale and space for different body plans,
-relationships, and faction timers.
+Coming next: spaces in play (0.4.1) and the narrator's lines about them (0.4.2); then a per-turn
+reading of the story (asking for characters in plain English, who is present), character
+profiles, scale and space for different body plans, relationships, and plot.
 
 ## Requirements
 
@@ -103,14 +119,13 @@ features: tattoo, left forearm; scar, right eyebrow
 [/story-engine]
 ```
 
-Without a block, your character is simply left out of size math. With a cast in the chat, the
+Without a block, your character is simply left out of size math. With a dice cast in the chat, the
 rest of your sizes follow from what you wrote (give a weight, or a height, or both).
 
-## Hand-written NPCs
+## Profiles files
 
-Paste blocks like this into the panel's **Hand-written NPCs** box and click **Add NPCs**, or keep
-them in a characters file (a `.txt` of these blocks, such as a setting's named NPCs) and click
-**Load a characters file**:
+A profiles file is a `.txt` of blocks. Paste blocks into the panel's **Profiles file** box and
+click **Load profiles**, or load the file:
 
 ```
 [story-engine npc]
@@ -118,22 +133,36 @@ format: 1
 name: Dean Harlow
 body plan: human
 height: 188 cm
-outfit: charcoal suit
+outfit: charcoal suit (torso, legs)
+[/story-engine]
+
+[story-engine space]
+format: 1
+name: Oak House Common Room
+space kind: dorm-room
+floor length: 30 ft
+floor width: 24 ft
+ceiling height: 10 ft
 [/story-engine]
 ```
 
-## Cast files
+`[story-engine item]` blocks hold significant items. The author's guide that ships with each
+release of the format lists every key.
 
-A cast is a generator definition, not a list of characters: a JSON file with
-`"storyEngineCast": 2` at the top (cast format 2). Named NPCs go in a characters file, never in the
-cast. Story Engine checks
-it when you import it and refuses a cast with a different format number, or with errors, with a
-message saying what to fix. Imported casts are kept in SillyTavern's user files folder
-(`data/<user>/user/files/`, named `story-engine-cast-…json`); the panel's **Remove** button
-deletes one. Characters already made from a cast keep everything they have.
+## Dice casts and setting files
+
+A dice cast is a generator definition, not a list of characters: a JSON file with
+`"storyEngineCast": 2` at the top (dice cast format 2). A setting file is a JSON file with
+`"storyEngineSetting": 1` at the top (setting file format 1); it holds no characters and no
+finished spaces. Named characters and places go in a profiles file. Story Engine checks each
+file when you import it and refuses one with a different format number, or with errors, with a
+message saying what to fix. Imported files are kept in SillyTavern's user files folder
+(`data/<user>/user/files/`, named `story-engine-cast-…json` and `story-engine-setting-…json`);
+the panel's **Remove** buttons delete them. Characters already made from a dice cast keep
+everything they have.
 
 ## Your data
 
 Everything Story Engine records lives inside your chat files, on the messages that caused it.
-Casts you import are kept in SillyTavern's user files folder. Nothing is sent anywhere except
+Dice casts and setting files you import are kept in SillyTavern's user files folder. Nothing is sent anywhere except
 the lines Story Engine adds to the narrator's prompt.

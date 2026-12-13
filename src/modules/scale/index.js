@@ -5,6 +5,7 @@
 import { effectivePlan, plainPlan } from '../../core/cast/basis.js';
 import { basisForValues } from '../../core/cast/roll.js';
 import { measure } from './body.js';
+import { derivedCharacterFields } from '../../core/core-inputs.js';
 
 // Body settings worked out from the chat's cast for characters that carry none of their own
 // (your persona, NPCs you paste in, extras): cached per cast and per set of values.
@@ -22,9 +23,10 @@ function basisFromCast(cast, fields) {
 
 /**
  * The body plan a character is measured with: from the cast version it was rolled with (its
- * snapshot), or else the chat's cast. Its own body settings (basis) are applied.
+ * snapshot), or else the chat's cast, or else the chat's setting file. Its own body settings (basis)
+ * are applied.
  * @param {object} character  a Character Object
- * @param {{ cast?: object|null, snapshots?: object }} ctx
+ * @param {{ cast?: object|null, snapshots?: object, setting?: object|null }} ctx
  */
 export function planForCharacter(character, ctx = {}) {
     const planId = String(character?.fields?.body_plan?.value ?? '').trim();
@@ -36,7 +38,15 @@ export function planForCharacter(character, ctx = {}) {
         const bp = findIn(ctx.cast.bodyPlans);
         if (bp) plain = plainPlan(bp);
     }
+    // A setting file may define body plans in the same form (REQUIREMENTS.md F-3b): used when the
+    // dice cast has no plan of that id (a setting made only of profiles has no dice cast at all).
+    let fromSetting = false;
+    if (!plain && ctx.setting) {
+        const bp = findIn(ctx.setting.bodyPlans);
+        if (bp) { plain = plainPlan(bp); fromSetting = true; }
+    }
     if (!plain) return null;
+    if (fromSetting) return effectivePlan(plain, character.basis ?? null);
     // A character rolled or joined from a cast keeps its own body settings (cast edits reach it only
     // through "Update to current cast"). One without (persona, pasted NPCs, extras) follows the
     // chat's cast: a red fox persona gets the red fox's settings.
@@ -57,7 +67,8 @@ export const scaleModule = {
     derive(character, ctx) {
         const plan = planForCharacter(character, ctx);
         if (!plan) return null;
-        const body = measure(plan, character.fields);
+        // A setting file rule may set or multiply a weight or height the profile doesn't write (F-22).
+        const body = measure(plan, derivedCharacterFields(character.fields, ctx.setting).fields);
         return body ? { plan: plan.id, planName: plan.name, ...body } : null;
     },
 };

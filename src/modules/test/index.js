@@ -31,7 +31,7 @@ export const testModule = {
                 module: 'roster',
                 type: 'character.create',
                 origin: 'request',
-                data: { id, name, tier: 'rolled', origin: { how: 'requested' }, src: 'you', fields: {} },
+                data: { id, name, madeFrom: 'rolled', origin: { how: 'requested' }, src: 'you', fields: {} },
             });
             requests.push({ type: 'height', data: { char: id } });
         }

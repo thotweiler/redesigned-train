@@ -14,7 +14,7 @@ export function installDisplay(engine) {
     const otherCharacters = () => {
         const state = engine.last?.state;
         if (!state) return [];
-        return Object.values(state.roster.characters).filter(c => c.tier !== 'persona');
+        return Object.values(state.roster.characters).filter(c => c.madeFrom !== 'persona');
     };
     const formatter = createDisplayFormatter({
         getSettings: () => getSettings().display,
@@ -60,7 +60,7 @@ export function installDisplay(engine) {
     // Chips show names and traits, so redraw when those change (not on every state change).
     let signature = '';
     engine.onUpdate(() => {
-        const sig = JSON.stringify(otherCharacters().map(ch => [ch.id, ch.name, ch.aliases, ch.tier, ch.fields]));
+        const sig = JSON.stringify(otherCharacters().map(ch => [ch.id, ch.name, ch.aliases, ch.madeFrom, ch.fields]));
         if (sig !== signature) {
             const first = signature === '';
             signature = sig;

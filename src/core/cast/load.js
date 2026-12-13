@@ -8,6 +8,7 @@ import { isPlainObject } from '../util.js';
 import { compileExpr } from './expr.js';
 import { parseTemplate, templateRefs } from './template.js';
 import { RESERVED_CAST_KEYS } from '../reserved.js';
+import { RESERVED_CHARACTER_KEYS, isReservedTraitName } from '../profile-keys.js';
 
 // 2 (v0.3.2): a cast holds no characters; hand-written characters are a characters file.
 export const CAST_FORMAT = 2;
@@ -22,7 +23,14 @@ const COMPARE_OPS = new Set(['<', '<=', '>', '>=', '=', '!=']);
 const POSTURES = ['standing', 'sitting', 'lying'];
 // Top-level sections that would hold characters. A cast never does: they are refused.
 const CHARACTER_KEYS = new Set(['npcs', 'characters', 'roster', 'people', 'cast']);
-const TOP_KEYS = new Set(['storyEngineCast', 'id', 'name', 'edition', 'units', 'traits', 'lists', 'templates', 'bodyPlans', 'modifiers', 'kinds', 'requests', 'note', ...Object.keys(RESERVED_CAST_KEYS.top)]);
+const TOP_KEYS = new Set(['storyEngineCast', 'id', 'name', 'edition', 'units', 'traits', 'lists', 'templates', 'bodyPlans', 'modifiers', 'kinds', 'requests', 'encounterGroupKinds', 'note', ...Object.keys(RESERVED_CAST_KEYS.top)]);
+// Setting-wide sections: they belong in the setting file (REQUIREMENTS.md F-7; three file types,
+// 2026-12-13). A dice cast that has one still loads, with a warning, and the section is ignored.
+const SETTING_SECTIONS = {
+    fronts: 'plot.fronts', contact: 'senses', plot: 'plot', rules: 'rules', spaceKinds: 'spaceKinds', regions: 'regions',
+    factions: 'factions', reputation: 'reputation', secrets: 'secrets', relationships: 'relationships', conditions: 'conditions',
+    senses: 'senses', settingRules: 'rules', groupKinds: null,
+};
 const BODY_PLAN_KEYS = new Set(['name', 'from', 'density', 'exponent', 'dimensions', 'height', 'limits', 'postures', 'capabilities', 'movement', 'locations', 'note', ...Object.keys(RESERVED_CAST_KEYS.bodyPlan)]);
 // Traits every cast has, whether it lists them or not.
 const BUILT_IN = {
@@ -46,7 +54,7 @@ export function loadCast(input) {
             raw = JSON.parse(input);
         } catch (e) {
             const msg = /\[story-engine( npc)?\]/i.test(input)
-                ? 'This file holds [story-engine] blocks (a characters file or a persona), not a cast. A cast is a generator and holds no characters: load characters files under Hand-written NPCs.'
+                ? 'This file holds [story-engine] blocks (a profiles file or a persona), not a dice cast. A dice cast is a generator and holds no characters: load profiles files under Profiles file.'
                 : jsonErrorText(input, e);
             return { ok: false, cast: null, problems: [{ level: 'error', where: 'file', text: msg }], refused: msg };
         }
@@ -67,6 +75,12 @@ export function loadCast(input) {
     }
     for (const k of Object.keys(raw)) {
         if (CHARACTER_KEYS.has(k)) continue;
+        if (Object.hasOwn(SETTING_SECTIONS, k)) {
+            if (raw[k] === null || raw[k] === undefined) continue;
+            if (k === 'groupKinds') add('warn', k, '"groupKinds" is now called "encounterGroupKinds", so this section is ignored. Rename it.');
+            else add('warn', k, `"${k}" belongs in the setting file (as "${SETTING_SECTIONS[k]}"), not in a dice cast, so it is ignored here. Move it to the setting file.`);
+            continue;
+        }
         if (!TOP_KEYS.has(k)) add('warn', k, `"${k}" isn't part of cast format ${CAST_FORMAT}, so it is ignored. Check the spelling against the author's guide.`);
     }
     const cast = {
@@ -82,7 +96,8 @@ export function loadCast(input) {
         modifiers: {},
         kinds: {},
         requests: { vocabulary: [], aliases: {}, bounds: {}, groups: {}, maxPerRequest: 8 },
-        fronts: raw.fronts ?? null,
+        // Encounter group kinds (REQUIREMENTS.md F-1b): checked from v0.4.0, rolled from Phase 3.
+        encounterGroupKinds: {},
         // Sections kept as they are for modules that arrive later (src/core/reserved.js).
         reserved: {},
         counts: {},
@@ -108,13 +123,17 @@ export function loadCast(input) {
         }
     }
 
-    readTraits(raw.traits, cast, add);
+    // A dice cast holds character kinds, encounter group kinds, or both (MK-12: a cast of only
+    // encounter group kinds needs no traits, body plans or character kinds).
+    const groupsOnly = raw.kinds === undefined && isPlainObject(raw.encounterGroupKinds) && Object.keys(raw.encounterGroupKinds).length > 0;
+    readTraits(groupsOnly && raw.traits === undefined ? {} : raw.traits, cast, add);
     readLists(raw.lists, cast, add);
     readTemplates(raw.templates, cast, add);
-    readBodyPlans(raw.bodyPlans, cast, add);
+    if (!groupsOnly || raw.bodyPlans !== undefined) readBodyPlans(raw.bodyPlans, cast, add);
     readModifiers(raw.modifiers, cast, add);
-    readKinds(raw.kinds, cast, add);
+    if (!groupsOnly) readKinds(raw.kinds, cast, add);
     readRequests(raw.requests, cast, add);
+    readEncounterGroupKinds(raw.encounterGroupKinds, cast, add);
     for (const [key, who] of Object.entries(RESERVED_CAST_KEYS.top)) {
         if (raw[key] === undefined || raw[key] === null) continue;
         cast.reserved[key] = raw[key];
@@ -129,6 +148,9 @@ export function loadCast(input) {
 
 /** The format-number check, shared with the extension's import and the validator. */
 export function formatCheck(raw) {
+    if (isPlainObject(raw) && !('storyEngineCast' in raw) && 'storyEngineSetting' in raw) {
+        return 'This file is a setting file, not a dice cast. Import it under Setting file.';
+    }
     if (!isPlainObject(raw) || !('storyEngineCast' in raw)) {
         return 'This file isn\'t a Story Engine cast: it has no "storyEngineCast" format number at the top.';
     }
@@ -162,6 +184,7 @@ function readTraits(raw, cast, add) {
         const key = normalizeFieldName(k);
         const where = `trait "${k}"`;
         if (!key) { add('error', where, 'A trait name is empty.'); continue; }
+        if (isReservedTraitName(k)) { add('error', where, `"${k}" is a reserved profile key (${RESERVED_CHARACTER_KEYS.join(', ')}): Story Engine reads it itself, so a dice cast trait can't use the name. Rename the trait.`); continue; }
         if (!isPlainObject(def)) { add('error', where, 'Each trait should be an object like { "type": "choice" }.'); continue; }
         const type = def.type ?? 'text';
         if (!TRAIT_TYPES.has(type)) {
@@ -372,7 +395,8 @@ function readTemplates(raw, cast, add) {
 
 // ---- Body plans ----------------------------------------------------------------------------
 
-function readBodyPlans(raw, cast, add) {
+/** Read body plans into target.bodyPlans (a dice cast, or a setting file: REQUIREMENTS.md F-3b). */
+export function readBodyPlans(raw, cast, add) {
     if (!isPlainObject(raw) || !Object.keys(raw).length) {
         add('error', 'bodyPlans', 'The cast needs a "bodyPlans" object with at least one body plan.');
         return;
@@ -797,6 +821,59 @@ function readRequests(raw, cast, add) {
     }
 }
 
+// ---- Encounter group kinds (F-1b, D-11a; rolled from Phase 3) ------------------------------
+
+const GROUP_KIND_KEYS = ['name', 'size', 'memberName', 'memberLine', 'leader', 'temperament', 'want', 'factions', 'regions', 'note'];
+
+/**
+ * "encounterGroupKinds": { "<id>": { "name", "size": [min, max], "memberName": "@list",
+ *   "memberLine": "@list", "leader": { "title": "...", "line": "@list" } | null,
+ *   "temperament": "@list", "want": "@list", "factions": [ids], "regions": [ids] } }
+ * Members are extras: a name and one line each. factions and regions are checked against the
+ * setting file when both are loaded (F-14b).
+ */
+function readEncounterGroupKinds(raw, cast, add) {
+    if (raw === undefined) return;
+    if (!isPlainObject(raw)) { add('error', 'encounterGroupKinds', '"encounterGroupKinds" should be an object of encounter group kinds, keyed by id.'); return; }
+    const listRef = (v, where, what, required = true) => {
+        if (v === undefined || v === null) {
+            if (required) add('error', where, `"${what}" should name a list with @, like "@trader-names".`);
+            return null;
+        }
+        if (typeof v !== 'string' || !v.startsWith('@') || v.includes('.')) { add('error', where, `"${what}" should name a list with @, like "@trader-names".`); return null; }
+        return v.slice(1);
+    };
+    for (const [id, def] of Object.entries(raw)) {
+        const where = `encounter group kind "${id}"`;
+        if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) add('error', where, `"${id}" isn't a usable id: lowercase letters, digits and dashes.`);
+        if (!isPlainObject(def)) { add('error', where, 'An encounter group kind should be an object.'); continue; }
+        for (const k of Object.keys(def)) if (!GROUP_KIND_KEYS.includes(k)) add('warn', where, `"${k}" isn't an encounter group kind setting, so it is ignored.`);
+        const g = {
+            id,
+            name: typeof def.name === 'string' && def.name.trim() ? def.name.trim() : id,
+            size: null,
+            memberName: listRef(def.memberName, where, 'memberName'),
+            memberLine: listRef(def.memberLine, where, 'memberLine'),
+            leader: null,
+            temperament: listRef(def.temperament, where, 'temperament'),
+            want: listRef(def.want, where, 'want'),
+            factions: Array.isArray(def.factions) ? def.factions.filter(x => typeof x === 'string') : [],
+            regions: Array.isArray(def.regions) ? def.regions.filter(x => typeof x === 'string') : [],
+        };
+        if (Array.isArray(def.size) && def.size.length === 2 && def.size.every(Number.isInteger) && def.size[0] >= 1 && def.size[0] <= def.size[1]) g.size = def.size;
+        else if (Number.isInteger(def.size) && def.size >= 1) g.size = [def.size, def.size];
+        else add('error', where, '"size" is how many members: a number like 4, or [lowest, highest] like [3, 8].');
+        if (g.size && g.size[1] > cast.requests.maxPerRequest * 4) add('warn', where, `A group of up to ${g.size[1]} extras is large; the narrator is told about each member.`);
+        if (def.leader !== undefined && def.leader !== null) {
+            if (!isPlainObject(def.leader) || typeof def.leader.title !== 'string' || !def.leader.title.trim()) add('error', where, '"leader" is { "title": "caravan boss", "line": "@boss-lines" }, or null for no leader.');
+            else g.leader = { title: def.leader.title.trim(), line: listRef(def.leader.line, where, 'leader.line') };
+        }
+        if (def.factions !== undefined && !Array.isArray(def.factions)) add('error', where, '"factions" is a list of faction ids from the setting file.');
+        if (def.regions !== undefined && !Array.isArray(def.regions)) add('error', where, '"regions" is a list of region ids from the setting file where this group can be met.');
+        cast.encounterGroupKinds[id] = g;
+    }
+}
+
 // ---- Cross-references ----------------------------------------------------------------------
 
 function crossCheck(cast, add) {
@@ -1019,6 +1096,15 @@ function crossCheck(cast, add) {
     for (const g of Object.values(req.groups)) {
         if (!g.kind || !cast.kinds[g.kind]) add('error', `group "${g.id}"`, `"kind" must name one of the cast's kinds (${Object.keys(cast.kinds).join(', ')}).`);
         for (const t of [...g.shared, ...g.fromYou, ...Object.keys(g.specifics)]) if (!cast.traits[t]) add('error', `group "${g.id}"`, `"${t.replace(/_/g, ' ')}" isn't a trait.`);
+    }
+    for (const g of Object.values(cast.encounterGroupKinds)) {
+        const where = `encounter group kind "${g.id}"`;
+        for (const [what, id] of [['memberName', g.memberName], ['memberLine', g.memberLine], ['temperament', g.temperament], ['want', g.want], ['leader.line', g.leader?.line]]) {
+            if (id) checkList(id, `${where}, ${what}`);
+        }
+    }
+    if (!Object.keys(cast.kinds).length && !Object.keys(cast.encounterGroupKinds).length) {
+        add('error', 'kinds', 'A dice cast needs at least one character kind ("kinds") or one encounter group kind ("encounterGroupKinds").');
     }
 }
 
@@ -1307,5 +1393,6 @@ export function countCast(cast) {
         afterRules: Object.values(cast.kinds).reduce((n, k) => n + k.after.length, 0),
         formulas: Object.values(cast.bodyPlans).reduce((n, bp) => n + bp.formulas.length, 0),
         modifiers: Object.keys(cast.modifiers).length,
+        encounterGroupKinds: Object.keys(cast.encounterGroupKinds ?? {}).length,
     };
 }

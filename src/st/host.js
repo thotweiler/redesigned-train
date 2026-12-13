@@ -3,7 +3,7 @@
 
 import { defaultRng } from '../core/util.js';
 
-export const EXTENSION_VERSION = '0.3.6';
+export const EXTENSION_VERSION = '0.4.0';
 export const SETTINGS_KEY = 'story_engine';
 export const PROMPT_KEY = 'story_engine';
 
@@ -30,6 +30,8 @@ export function getSettings() {
     }
     if (!s.casts || typeof s.casts !== 'object') s.casts = {};          // cast index (files are user files)
     if (!s.cardCasts || typeof s.cardCasts !== 'object') s.cardCasts = {};  // card or group -> default cast id
+    if (!s.settingFiles || typeof s.settingFiles !== 'object') s.settingFiles = {};    // setting file index (files are user files)
+    if (!s.cardSettings || typeof s.cardSettings !== 'object') s.cardSettings = {};    // card or group -> default setting file id
     if (!s.display || typeof s.display !== 'object') s.display = {};
     if ('castStrip' in s.display) {
         if (typeof s.display.characterStrip !== 'boolean' && typeof s.display.castStrip === 'boolean') s.display.characterStrip = s.display.castStrip;
@@ -59,6 +61,19 @@ function toBase64(text) {
  * /api/files/upload { name, data: base64 } returns { path: 'user/files/<name>' }; the same path
  * is served for reading and is what /api/files/delete takes.
  */
+function userFilesIO(indexKey) {
+    return {
+        readIndex: () => getSettings()[indexKey],
+        writeIndex: async (index) => {
+            getSettings()[indexKey] = index;
+            saveSettings();
+        },
+        readFile: (name) => castIO.readFile(name),
+        writeFile: (name, text) => castIO.writeFile(name, text),
+        deleteFile: (name) => castIO.deleteFile(name),
+    };
+}
+
 export const castIO = {
     readIndex: () => getSettings().casts,
     writeIndex: async (index) => {
@@ -86,6 +101,9 @@ export const castIO = {
         });
     },
 };
+
+/** Setting files live in user files too (v0.4.0), with their own index. */
+export const settingIO = userFilesIO('settingFiles');
 
 /** The current card (or group) as a settings key: characterId / groupId (st-context.js:123-124). */
 function cardKey() {
@@ -131,6 +149,18 @@ export function createHost({ getPersonaKey, stVersion }) {
             const k = cardKey();
             if (!k) return;
             getSettings().cardCasts[k] = id;
+            saveSettings();
+        },
+        settingIO,
+        getCardSetting: () => {
+            const k = cardKey();
+            return k ? getSettings().cardSettings[k] ?? null : null;
+        },
+        setCardSetting: async (id) => {
+            const k = cardKey();
+            if (!k) return;
+            if (id) getSettings().cardSettings[k] = id;
+            else delete getSettings().cardSettings[k];
             saveSettings();
         },
     };

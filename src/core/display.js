@@ -172,7 +172,7 @@ export function namedIn(text, characters) {
     return found.sort((a, b) => a.first - b.first).map(x => x.c);
 }
 
-const TIER_LABEL = { rolled: 'rolled', extra: 'extra', 'hand-written': 'hand-written', persona: 'you' };
+const MADE_FROM_WORDS = { rolled: 'rolled', invented: 'extra', 'hand-written': 'hand-written', persona: 'you' };
 
 export function characterStripHtml(characters, { maxTraits = 6 } = {}) {
     if (!characters.length) return '';
@@ -180,7 +180,7 @@ export function characterStripHtml(characters, { maxTraits = 6 } = {}) {
     const chips = characters.map((c) => {
         const traits = Object.entries(c.fields ?? {}).slice(0, maxTraits)
             .map(([k, f]) => `<span class="se-card-line">${e(k.replace(/_/g, ' '))}: ${e(formatValue(f))}</span>`).join('');
-        return `<span class="se-chip" tabindex="0">${e(c.name)}<span class="se-card"><b>${e(c.name)}</b> <span class="se-card-dim">${e(TIER_LABEL[c.tier] ?? c.tier ?? '')}</span>${traits || '<span class="se-card-line se-card-dim">no traits yet</span>'}</span></span>`;
+        return `<span class="se-chip" tabindex="0">${e(c.name)}<span class="se-card"><b>${e(c.name)}</b> <span class="se-card-dim">${e(MADE_FROM_WORDS[c.madeFrom] ?? '')}</span>${traits || '<span class="se-card-line se-card-dim">no traits yet</span>'}</span></span>`;
     }).join('');
     return `<div class="se-charstrip">${chips}</div>`;
 }

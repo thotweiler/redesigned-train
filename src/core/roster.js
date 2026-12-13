@@ -3,14 +3,20 @@
 // Character Object (v1):
 // {
 //   id, v: 1, name, aliases: [],
-//   tier: 'extra' | 'rolled' | 'hand-written' | 'persona',
+//   madeFrom: 'invented' | 'rolled' | 'hand-written' | 'persona',   where the character came from
+//             (REQUIREMENTS.md C-R15; was `tier` up to v0.3.6, read from old chats by madeFromOf()).
+//             `tier` is left free for major, secondary and extra (PR-2a, Phase 4a).
+//   profile: { ... } | undefined,                   reserved profile keys from a profiles file or the
+//                                                    persona block, kept for later phases (SP-11)
 //   origin: { how: 'requested'|'rolled'|'extra'|'promoted'|'clock'|'by-hand'|'hand-written'|'persona', turn,
 //             group?, groupMates? },               group: the cast group it was rolled in (roommates), with the ids rolled with it
 //   castRef: { cast, kind, edition, hash } | null,   the cast version it was rolled from (Phase 2)
 //   basis: { overrides, multipliers } | null,        its own body settings (src/core/cast/basis.js)
 //   rules: { fields } | null,                        its own trait-rule overrides (src/core/rules.js)
 //   placeholder: true | undefined,                   named "New student" until the dice name it
-//   fields: { [name]: { value, unit?, metric?, metricUnit?, src: 'you'|'story'|'roll', turn,
+//   profileId, profileFile: string | undefined,      a hand-written character's profile id and the
+//                                                    profiles file it came from (F-24a, F-24d)
+//   fields: { [name]: { value, unit?, metric?, metricUnit?, src: 'you'|'authored'|'story'|'roll', turn,
 //                       parts?: [{ src, value }] } }   parts: an append trait's pieces by source
 // }
 // Body plan is the field `body_plan`, and body features the field `features`
@@ -19,6 +25,7 @@
 import { canOverwrite, fieldRule, formatValue, isSource, normalizeFieldName, parseMeasurement } from './fields.js';
 import { isPlainObject } from './util.js';
 import { rulesOf } from './rules.js';
+import { NO_HEADER } from './files.js';
 
 /** A new character's origin: how it came in, and the group it was rolled in, if any. */
 function originOf(origin, turn) {
@@ -31,7 +38,19 @@ function originOf(origin, turn) {
 }
 
 export const CHARACTER_VERSION = 1;
-const TIERS = new Set(['extra', 'rolled', 'hand-written', 'persona']);
+export const MADE_FROM = Object.freeze(['invented', 'rolled', 'hand-written', 'persona']);
+// v0.3.6 and earlier stored where a character came from as `tier`, with "extra" for "invented".
+const LEGACY_TIER = { extra: 'invented', rolled: 'rolled', 'hand-written': 'hand-written', persona: 'persona' };
+
+/** Where a character came from, read from a new record (`madeFrom`) or a v0.3.6 one (`tier`). */
+export function madeFromOf(data) {
+    if (MADE_FROM.includes(data?.madeFrom)) return data.madeFrom;
+    if (typeof data?.tier === 'string' && Object.hasOwn(LEGACY_TIER, data.tier)) return LEGACY_TIER[data.tier];
+    return 'invented';
+}
+
+/** Plain words for where a character came from (panel, cards, log). */
+export const MADE_FROM_LABEL = Object.freeze({ invented: 'extra', rolled: 'rolled', 'hand-written': 'hand-written', persona: 'you' });
 
 function charName(ctx, id) {
     return ctx.state.roster.characters[id]?.name ?? id;
@@ -90,7 +109,8 @@ function fitMeasurement(data, ctx, field) {
     return { ok: false, reason: `${label} is a measurement (${formatValue(current)}). Give a number with a unit, for example ${example}.` };
 }
 
-const SOURCE_ORDER = ['roll', 'story', 'you'];
+const SOURCE_ORDER = ['roll', 'story', 'authored', 'you'];
+const SOURCE_WORDS = { you: 'you', authored: 'its profile', story: 'the story', roll: 'the dice' };
 
 /** Replace the rolled part of a field (null removes it), keeping the parts you and the story set. */
 function withRolledPart(entry, value, joiner = '; ', turn = null) {
@@ -130,29 +150,39 @@ export const rosterModule = {
                 if (!isPlainObject(data) || typeof data.id !== 'string' || !data.id) return { ok: false, reason: 'A new character needs an id.' };
                 if (ctx.state.roster.characters[data.id]) return { ok: false, reason: `A character with id ${data.id} already exists.` };
                 if (typeof data.name !== 'string' || !data.name.trim()) return { ok: false, reason: 'A new character needs a name.' };
-                const tier = TIERS.has(data.tier) ? data.tier : 'extra';
-                return { ok: true, data: { ...data, name: data.name.trim(), tier } };
+                const madeFrom = madeFromOf(data);
+                const { tier: _legacy, ...rest } = data;
+                return { ok: true, data: { ...rest, name: data.name.trim(), madeFrom } };
             },
             apply(slice, data, ctx) {
-                const src = isSource(data.src) ? data.src : 'you';
+                let src = isSource(data.src) ? data.src : 'you';
+                // Hand-written characters' values are authored (F-15a). Chats saved by v0.3.6 and
+                // earlier stored them as "you"; they are read as authored.
+                if (data.madeFrom === 'hand-written' && src === 'you') src = 'authored';
+                const fields = normalizeFields(data.fields, src, ctx.turn);
+                if (data.madeFrom === 'hand-written') for (const f of Object.values(fields)) if (f.src === 'you') f.src = 'authored';
                 slice.characters[data.id] = {
                     id: data.id,
                     v: CHARACTER_VERSION,
                     name: data.name,
                     aliases: Array.isArray(data.aliases) ? data.aliases.map(String) : [],
-                    tier: data.tier,
+                    madeFrom: data.madeFrom,
                     origin: originOf(data.origin, ctx.turn),
                     castRef: isPlainObject(data.castRef) ? { ...data.castRef } : null,
                     basis: isPlainObject(data.basis) ? data.basis : null,
                     rules: null,
-                    fields: normalizeFields(data.fields, src, ctx.turn),
+                    fields,
                 };
+                if (isPlainObject(data.profile) && Object.keys(data.profile).length) slice.characters[data.id].profile = structuredClone(data.profile);
+                // A hand-written character remembers its profile id and file (F-24a, F-24d).
+                if (typeof data.profileId === 'string' && data.profileId) slice.characters[data.id].profileId = data.profileId;
+                if (typeof data.profileFile === 'string' && data.profileFile) slice.characters[data.id].profileFile = data.profileFile;
                 if (data.placeholder) slice.characters[data.id].placeholder = true;
                 return slice;
             },
             describe(data) {
                 const n = Object.keys(data.fields ?? {}).length;
-                return `New character: ${data.name} (${data.tier}${n ? `, ${n} trait${n === 1 ? '' : 's'}` : ''}).`;
+                return `New character: ${data.name} (${MADE_FROM_LABEL[madeFromOf(data)]}${n ? `, ${n} trait${n === 1 ? '' : 's'}` : ''}).`;
             },
         },
 
@@ -167,7 +197,7 @@ export const rosterModule = {
                 const current = ctx.state.roster.characters[data.char].fields[field];
                 const rule = fieldRule(rulesOf(ctx, data.char), field);
                 if (!canOverwrite(current, src, rule)) {
-                    return { ok: false, reason: `The dice can't replace ${charName(ctx, data.char)}'s ${field.replace(/_/g, ' ')}: it was already set by ${current.src === 'you' ? 'you' : 'the story'}.` };
+                    return { ok: false, reason: `The dice can't replace ${charName(ctx, data.char)}'s ${field.replace(/_/g, ' ')}: it was already set by ${SOURCE_WORDS[current.src] ?? 'the story'}.` };
                 }
                 const m = fitMeasurement(data, ctx, field);
                 if (!m.ok) return m;
@@ -198,7 +228,7 @@ export const rosterModule = {
                     return { ok: false, reason: `Ignored: ${charName(ctx, data.char)}'s ${field.replace(/_/g, ' ')} is a fixed trait (${formatValue(current)}). The narrator described it differently, but fixed traits only change through a deliberate change event.` };
                 }
                 if (!canOverwrite(current, 'story', rule)) {
-                    return { ok: false, reason: `The story can't replace ${charName(ctx, data.char)}'s ${field.replace(/_/g, ' ')}: you set it.` };
+                    return { ok: false, reason: `The story can't replace ${charName(ctx, data.char)}'s ${field.replace(/_/g, ' ')}: ${SOURCE_WORDS[current.src] ?? 'you'} set it.` };
                 }
                 const m = fitMeasurement(data, ctx, field);
                 if (!m.ok) return m;
@@ -230,6 +260,12 @@ export const rosterModule = {
                 }
                 if (!rule.event) {
                     return { ok: false, reason: `This setting doesn't allow ${field.replace(/_/g, ' ')} to change in the story. Only you can change it.` };
+                }
+                // F-15a: a change event may change an event-changeable trait whose source is below
+                // "you". One the player makes in the panel is a hand change of his own, so it may.
+                const current = ctx.state.roster.characters[data.char].fields[field];
+                if (current?.src === 'you' && ctx.origin !== 'hand') {
+                    return { ok: false, reason: `${charName(ctx, data.char)}'s ${field.replace(/_/g, ' ')} was set by you, so the story can't change it. Change it yourself in the panel.` };
                 }
                 const m = fitMeasurement(data, ctx, field);
                 if (!m.ok) return m;
@@ -316,12 +352,12 @@ export const rosterModule = {
             validate(data, ctx) {
                 const c = ctx.state.roster.characters[data?.char];
                 if (!c) return { ok: false, reason: `There is no character with id ${data?.char}.` };
-                if (c.tier !== 'extra') return { ok: false, reason: `${c.name} is already a full character.` };
+                if (c.madeFrom !== 'invented') return { ok: false, reason: `${c.name} is already a full character.` };
                 return { ok: true, data };
             },
             apply(slice, data, ctx) {
                 const c = slice.characters[data.char];
-                c.tier = 'rolled';
+                c.madeFrom = 'rolled';
                 c.origin = { how: data.how === 'clock' ? 'clock' : 'promoted', turn: ctx.turn ?? null };
                 if (isPlainObject(data.castRef)) c.castRef = { ...data.castRef };
                 return slice;
@@ -421,6 +457,59 @@ export const rosterModule = {
                 return data.rule === null
                     ? `${charName(ctx, data.char)}: ${data.field.replace(/_/g, ' ')} follows the cast's rule again.`
                     : `${charName(ctx, data.char)}: ${data.field.replace(/_/g, ' ')} is now ${words[data.rule]} for this character.`;
+            },
+        },
+
+        // "Update this chat" after re-loading a profiles file (F-24d): the character takes the
+        // profile's values as authored. A fixed trait you set yourself is never replaced (F-15a).
+        'character.profileUpdate': {
+            validate(data, ctx) {
+                const c = ctx.state.roster.characters[data?.char];
+                if (!c) return { ok: false, reason: `There is no character with id ${data?.char}.` };
+                if (c.madeFrom !== 'hand-written') return { ok: false, reason: `${c.name} didn't come from a profiles file.` };
+                const set = {};
+                const kept = [];
+                for (const [k, f] of Object.entries(isPlainObject(data.set) ? data.set : {})) {
+                    const field = normalizeFieldName(k);
+                    if (!field || !isPlainObject(f) || !('value' in f)) continue;
+                    const cur = c.fields[field];
+                    if (!canOverwrite(cur, 'authored', fieldRule(rulesOf(ctx, data.char), field))) {
+                        kept.push(field);
+                        continue;
+                    }
+                    set[field] = f;
+                }
+                const remove = (Array.isArray(data.remove) ? data.remove : []).map(normalizeFieldName).filter(k => k && c.fields[k]?.src === 'authored');
+                const out = { char: data.char, set, remove };
+                if (typeof data.name === 'string' && data.name.trim()) out.name = data.name.trim();
+                if (Array.isArray(data.aliases)) out.aliases = data.aliases.map(String);
+                if (isPlainObject(data.profile)) out.profile = structuredClone(data.profile);
+                if (typeof data.profileId === 'string' && data.profileId) out.profileId = data.profileId;
+                if (typeof data.profileFile === 'string' && data.profileFile) out.profileFile = data.profileFile;
+                if (!Object.keys(set).length && !remove.length && !out.name && !out.aliases && !out.profile && !out.profileId) {
+                    return { ok: false, reason: kept.length ? `Nothing to update: you set ${kept.map(k => k.replace(/_/g, ' ')).join(', ')} yourself.` : 'Nothing to update.' };
+                }
+                const notes = kept.map(k => `${c.name}'s ${k.replace(/_/g, ' ')} was kept: you set it yourself.`);
+                return { ok: true, data: out, notes };
+            },
+            apply(slice, data, ctx) {
+                const c = slice.characters[data.char];
+                for (const [k, f] of Object.entries(data.set)) c.fields[k] = { ...f, src: 'authored', turn: ctx.turn ?? null };
+                for (const k of data.remove) delete c.fields[k];
+                if (data.name) c.name = data.name;
+                if (data.aliases) c.aliases = data.aliases;
+                if (data.profile) {
+                    if (Object.keys(data.profile).length) c.profile = structuredClone(data.profile);
+                    else delete c.profile;
+                }
+                if (data.profileId) c.profileId = data.profileId;
+                if (data.profileFile) c.profileFile = data.profileFile;
+                return slice;
+            },
+            describe(data, ctx) {
+                const n = Object.keys(data?.set ?? {}).length + (data?.remove?.length ?? 0);
+                const file = data?.profileFile && data.profileFile !== NO_HEADER ? ` "${data.profileFile}"` : '';
+                return `${charName(ctx, data.char)} updated from the profiles file${file}: ${n} trait${n === 1 ? '' : 's'}${data?.profile ? ' and the profile keys' : ''}.`;
             },
         },
 
