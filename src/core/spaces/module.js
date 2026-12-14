@@ -52,8 +52,16 @@ export const spacesModule = {
                 const setting = ctx.setting;
                 const kind = setting?.spaceKinds?.[data.spaceKind];
                 if (!kind) return { ok: false, reason: `"${data.spaceKind}" isn't a space kind of this setting (${Object.keys(setting?.spaceKinds ?? {}).join(', ')}).` };
-                const builtFor = data.builtFor ?? kind.defaultSizeClass;
+                let builtFor = data.builtFor ?? null;
                 let ownerId = null;
+                // SP-7c: with no size named, a space kind built for its owner is built for the owner picked, when
+                // that owner's weight is known; otherwise the space kind's default size class.
+                if (builtFor === null) {
+                    const c = kind.builtForOwner ? ctx.state.roster.characters[data.ownerId] : null;
+                    let w = null;
+                    try { w = c ? characterCoreInputs(c, { setting }).inputs.weight?.value ?? null : null; } catch { w = null; }
+                    builtFor = w > 0 ? 'owner' : kind.defaultSizeClass;
+                }
                 if (builtFor === 'owner') {
                     const c = ctx.state.roster.characters[data.ownerId];
                     if (!c) return { ok: false, reason: 'Built for its owner: pick the owner, a character in this chat.' };

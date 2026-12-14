@@ -678,7 +678,7 @@ export class Engine {
             }
             if (r.outcome === 'stopped') return { ok: false, why: 'Stopped.', results, report: evalReport(results, { version: this.host.versions?.().extension, profile: status.profileName }) };
             const score = r.outcome === 'ok' || r.outcome === 'unreadable'
-                ? scoreReply(e.expected, r.text ?? JSON.stringify(r.patch ?? {}))
+                ? scoreReply(e.expected, r.text ?? JSON.stringify(r.patch ?? {}), { ownerBuilt: e.ownerBuilt ?? [] })
                 : { score: 0, pass: false, matched: [], missed: [], extra: [] };
             const res = { id: e.id, covers: e.covers, title: e.title, expected: e.expected, reply: r.text ?? null, outcome: r.outcome, problems: r.problems, ms: r.ms, ...score };
             results.push(res);

@@ -162,8 +162,16 @@ export function buildFromKind({ kind, setting, builtFor, ownerWeight = null, rng
 export function fillSpaceProfile(data, setting, rng, ownerWeightOf = () => null) {
     const kind = data.spaceKind ? setting?.spaceKinds?.[data.spaceKind] ?? null : null;
     const sizeClasses = Object.keys(setting?.rules?.sizeClasses ?? {});
-    const builtFor = data.core?.builtFor ?? kind?.defaultSizeClass ?? (sizeClasses.length === 1 ? sizeClasses[0] : null);
-    const ownerWeight = builtFor === 'owner' ? ownerWeightOf(data.owner) : null;
+    let builtFor = data.core?.builtFor ?? null;
+    let ownerWeight = null;
+    // SP-7c: a space kind built for its owner sizes a profile with an owner and no "built for" line to that
+    // owner, when the owner's weight is known; otherwise the space kind's default size class.
+    if (!builtFor && kind?.builtForOwner && data.owner) {
+        const w = ownerWeightOf(data.owner);
+        if (w > 0) { builtFor = 'owner'; ownerWeight = w; }
+    }
+    builtFor ??= kind?.defaultSizeClass ?? (sizeClasses.length === 1 ? sizeClasses[0] : null);
+    if (builtFor === 'owner' && ownerWeight === null) ownerWeight = ownerWeightOf(data.owner);
     const base = {
         id: data.id,
         name: data.name,

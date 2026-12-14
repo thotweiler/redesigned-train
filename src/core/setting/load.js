@@ -573,7 +573,7 @@ function readCharacterDerive(raw, s, add) {
 
 // ---- space kinds (F-19a, F-20, SP-1, SP-2, SP-4, SP-7a) ----------------------------------------
 
-export const SPACE_KIND_KEYS = ['name', 'matchWords', 'defaultSizeClass', 'outdoor', 'floorLength', 'floorWidth', 'ceilingHeight', 'openings', 'surfaces',
+export const SPACE_KIND_KEYS = ['name', 'matchWords', 'defaultSizeClass', 'builtForOwner', 'outdoor', 'floorLength', 'floorWidth', 'ceilingHeight', 'openings', 'surfaces',
     'ventilation', 'light', 'sightlineBlockers', 'fixedObjects', 'accommodations', 'fields', 'derive', 'note'];
 
 function readOpening(o, where, add) {
@@ -624,6 +624,7 @@ function readSpaceKinds(raw, s, add) {
             name: typeof def.name === 'string' && def.name.trim() ? def.name.trim() : id,
             matchWords: [],
             defaultSizeClass: null,
+            builtForOwner: false,
             outdoor: false,
             core: { floorLength: null, floorWidth: null, ceilingHeight: null, openings: [], surfaces: [], ventilation: null, light: null, sightlineBlockers: [], fixedObjects: [], accommodations: [] },
             defaulted: [],
@@ -634,6 +635,11 @@ function readSpaceKinds(raw, s, add) {
         else k.matchWords = [...new Set(words(def.matchWords).map(x => x.toLowerCase()))];
         if (typeof def.defaultSizeClass !== 'string') add('error', where, 'A space kind needs "defaultSizeClass": the size class its ranges are written for.');
         else k.defaultSizeClass = def.defaultSizeClass;
+        // SP-7c: a place of this space kind with an owner is built for its owner unless a size class is named.
+        if (def.builtForOwner !== undefined) {
+            if (typeof def.builtForOwner !== 'boolean') add('error', where, '"builtForOwner" is true or false: true when a place of this space kind is built to fit its owner (a cabin, a den).');
+            else k.builtForOwner = def.builtForOwner;
+        }
         if (def.outdoor !== undefined) {
             if (typeof def.outdoor !== 'boolean') add('error', where, '"outdoor" is true or false.');
             else k.outdoor = def.outdoor;

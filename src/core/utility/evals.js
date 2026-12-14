@@ -7,7 +7,8 @@
 //   score = matched items / (expected items + reported items the expected output lacks)
 //
 // An item is one id or word the patch states, found by flattening the patch below (items()). Free text
-// (an extra's one line, a place's name) is not scored. An eval passes alone at 90% or more (U-17b); below
+// (an extra's one line, a place's name) is not scored. A place's built-for value is scored as code uses it
+// (SP-7c): for a space kind built for its owner, a place with an owner and no "builtFor" counts as "owner". An eval passes alone at 90% or more (U-17b); below
 // that, the run writes a failure report the player can copy for the builder.
 
 import { readPatchText } from './parse.js';
@@ -32,7 +33,7 @@ function specificsItems(prefix, specifics) {
  * or encounter group kind and its place among requests of that kind, so two requests can be told apart.
  * @returns {string[]}
  */
-export function items(patch) {
+export function items(patch, { ownerBuilt = [] } = {}) {
     const out = [];
     if (!isObj(patch)) return out;
     const seen = new Map();
@@ -69,7 +70,8 @@ export function items(patch) {
         else {
             out.push(`space kind=${norm(s.spaceKind)}`);
             if (s.ownerId) out.push(`space owner=${norm(s.ownerId)}`);
-            if (s.builtFor !== undefined && s.builtFor !== null) out.push(`space built for=${norm(s.builtFor)}`);
+            const builtFor = s.builtFor ?? (s.ownerId && ownerBuilt.includes(s.spaceKind) ? 'owner' : null);
+            if (builtFor !== null) out.push(`space built for=${norm(builtFor)}`);
         }
     }
     if (patch.region !== undefined && patch.region !== null) out.push(`region=${norm(patch.region)}`);
@@ -77,12 +79,13 @@ export function items(patch) {
 }
 
 /**
- * Score one reply against the expected patch (U-17b).
+ * Score one reply against the expected patch (U-17b). `ownerBuilt`: the eval setting's space kinds built for
+ * their owner (SP-7c).
  * @returns {{ score, pass, matched: string[], missed: string[], extra: string[] }}
  */
-export function scorePatch(expected, reported) {
-    const want = items(expected);
-    const got = items(reported);
+export function scorePatch(expected, reported, { ownerBuilt = [] } = {}) {
+    const want = items(expected, { ownerBuilt });
+    const got = items(reported, { ownerBuilt });
     const left = [...got];
     const matched = [];
     const missed = [];
@@ -101,13 +104,13 @@ export function scorePatch(expected, reported) {
 }
 
 /** Score a raw reply text: unreadable output scores 0 (U-5a). */
-export function scoreReply(expected, text) {
+export function scoreReply(expected, text, { ownerBuilt = [] } = {}) {
     const parsed = readPatchText(text);
     if (!parsed.ok) {
-        const want = items(expected);
+        const want = items(expected, { ownerBuilt });
         return { score: 0, pass: false, matched: [], missed: want, extra: [], unreadable: parsed.why };
     }
-    return scorePatch(expected, parsed.patch);
+    return scorePatch(expected, parsed.patch, { ownerBuilt });
 }
 
 const pct = (x) => `${Math.round(x * 100)}%`;

@@ -11,7 +11,7 @@ import { isPlainObject } from '../util.js';
 import { characterCoreInputs } from '../core-inputs.js';
 
 export const SPACE_PROMPTS = Object.freeze({
-    space: '"space": where the player\'s new message takes the player\'s character, when it goes into or names a place it is not in now. {"libraryId": "<id>"} for a library space; otherwise {"spaceKind": "<space kind id>", "name": "<the place\'s name, or the player\'s own words for it, such as my room>"}, plus "ownerId": "<character id>" when the text says whose place it is ("my room", or the narrator\'s "your room", is the player\'s character\'s, so its id), and "builtFor": "owner" when the text says the place is built for its owner, or for the owner\'s own size or sort of body (a bear\'s den built to fit a bear), or "<size class id>" only when the text names one of the size classes listed; otherwise leave "builtFor" out. Leave "space" out when the player\'s character stays where it is.',
+    space: '"space": where the player\'s new message takes the player\'s character, when it goes into or names a place it is not in now. {"libraryId": "<id>"} for a library space; otherwise {"spaceKind": "<space kind id>", "name": "<the place\'s name, or the player\'s own words for it, such as my room>"}, plus "ownerId": "<character id>" when the text says whose place it is ("my room", or the narrator\'s "your room", is the player\'s character\'s, so its id), and "builtFor": "owner" when the text says the place is built for its owner, or for the owner\'s own size or sort of body (a bear\'s den built to fit a bear), or "<size class id>" only when the text names one of the size classes listed; otherwise leave "builtFor" out. A place of a space kind marked "built for its owner" needs only "ownerId": give "builtFor" for it only when the text names a size class. Leave "space" out when the player\'s character stays where it is.',
     region: '"region": "<region id>" when the player\'s new message moves the player\'s character into another region.',
 });
 
@@ -24,7 +24,7 @@ export function spacesLists(ctx) {
     const s = ctx.setting;
     const out = [];
     const kinds = Object.values(s?.spaceKinds ?? {});
-    if (kinds.length) out.push({ title: 'Space kinds (id: name)', lines: kinds.map(k => ({ text: `${k.id}: ${k.name}` })) });
+    if (kinds.length) out.push({ title: 'Space kinds (id: name)', lines: kinds.map(k => ({ text: `${k.id}: ${k.name}${k.builtForOwner ? ' (built for its owner)' : ''}` })) });
     const sizes = Object.values(s?.rules?.sizeClasses ?? {});
     if (sizes.length) out.push({ title: 'Size classes (id: name)', lines: [{ text: sizes.map(c => (c.name && c.name !== c.id ? `${c.id}: ${c.name}` : c.id)).join('; ') }] });
     const regions = Object.values(s?.regions ?? {});
@@ -77,12 +77,13 @@ export function readSpace(value, ctx) {
     const name = typeof value.name === 'string' ? value.name.trim().replace(/\s+/g, ' ') : '';
     if (!name) { note('warn', `Space: the ${kind.name.toLowerCase()} has no name, so it was refused; the HUD's Location decides.`); return res; }
     if (name.split(/\s+/).length > 12) { note('warn', `Space: "${name.slice(0, 60)}" is too long for a place name, so it was refused.`); return res; }
-    let builtFor = value.builtFor ?? kind.defaultSizeClass;
     let ownerId = typeof value.ownerId === 'string' && value.ownerId ? value.ownerId : null;
     if (ownerId && !ctx.state.roster.characters[ownerId]) {
         note('warn', `Space: "${ownerId}" isn't a character id in this chat, so the ${kind.name.toLowerCase()} has no owner.`);
         ownerId = null;
     }
+    // SP-7c: a space kind built for its owner needs no size from the call; a size class it names still wins.
+    let builtFor = value.builtFor ?? (kind.builtForOwner && ownerId ? 'owner' : kind.defaultSizeClass);
     if (builtFor === 'owner') {
         const owner = ownerId ? ctx.state.roster.characters[ownerId] : null;
         let w = null;
