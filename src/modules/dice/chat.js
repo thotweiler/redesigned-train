@@ -20,7 +20,7 @@ export const DICE_FIELD_PROMPTS = Object.freeze({
         '"requests": new characters, or an encounter group, that the player asks for. Make one only when (a) the player writes out of character (OOC) and asks for characters or a group, or (b) the player\'s in-story text introduces unnamed people who have no profile, with a count or at least one stated trait. Unnamed people with neither, and people the narrator introduces, are extras, never requests.',
         '  A request for characters: {"characterKind": "<a character kind id>", "count": <how many people>, "requestGroup": "<a request group id>" when the people are one of the request groups listed (roommates, a team), "specifics": {"<trait name>": "<value>"}, "bounds": {"<trait name>": [lowest, highest]} for a stated range, "ooc": true when the request is out of character}. A request group is never an encounter group kind: roommates are a request group of the character kind it names.',
         '  A request for an encounter group (a band, a patrol, a crowd of extras of an encounter group kind listed): {"encounterGroupKind": "<an encounter group kind id>", "ooc": true when out of character}, plus "count" only when the player states a number. It has no "specifics".',
-        '  "specifics": every trait the player states for the characters, even one that is not in the trait list. Each value is the player\'s own word, in the singular, as a short noun or adjective (who wrestles = wrestling). Never swap the player\'s word for a broader or narrower word: "dogs" is "species": "dog", never "category": "canine". When the player writes a word from the "Words this setting uses" list, use what it means (frosh = "year": "freshman"); otherwise never take a value from that list. A role in a faction is "faction": "<faction id>" and "faction role": "<role id>". Never put a name the player did not state.',
+        '  "specifics": every trait the player states for the characters, even one that is not in the trait list. Keep the player\'s own trait name when no listed trait name means exactly the same ("favorite color": "green", never "likes": "green"). Each value is the player\'s own word, in the singular, as a short noun or adjective (who wrestles = wrestling). Never swap the player\'s word for a broader or narrower word: "dogs" is "species": "dog", never "category": "canine". When the player writes a word from the "Words this setting uses" list, use what it means (frosh = "year": "freshman"); otherwise never take a value from that list. A role in a faction is "faction": "<faction id>" and "faction role": "<role id>". Never put a name the player did not state.',
         '  When the player asks for a character kind, encounter group kind or request group that is not listed, still report it, with the player\'s word in the singular as its id ("pirates" = "pirate"): code tells the player why it was refused.',
     ].join('\n'),
     promotions: '"promotions": [{"extraId": "<id of an extra>", "characterKind": "<id>", "specifics": {...}}] when the player asks to make an extra a full, recurring character. "specifics" holds traits the player states for that character, in the player\'s own words.',
@@ -29,8 +29,23 @@ export const DICE_FIELD_PROMPTS = Object.freeze({
 // ---- Input lists (U-12a) -------------------------------------------------------------------------
 
 /**
+ * Whether `text` uses `word`, as written or in its plural (collie, collies; husky, huskies; frosh), as a
+ * whole word and whatever its case (U-12a).
+ */
+export function usesWord(text, word) {
+    const t = String(text ?? '');
+    const w = String(word ?? '').trim().toLowerCase();
+    if (!t || !w) return false;
+    const forms = new Set([w, `${w}s`, `${w}es`]);
+    if (/[^aeiou]y$/.test(w)) forms.add(`${w.slice(0, -1)}ies`);
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(^|[^\\p{L}\\p{N}])(${[...forms].map(esc).join('|')})(?=$|[^\\p{L}\\p{N}])`, 'iu').test(t);
+}
+
+/**
  * The lists the utility call needs for requests and promotions: character kinds, request groups,
- * encounter group kinds, trait names, alias words, factions and their roles. Never full option lists.
+ * encounter group kinds, trait names, the alias words the player's messages use, factions and their roles.
+ * Never full option lists.
  * @returns {Array<{ title: string, lines: Array<{ text: string }> }>}
  */
 export function diceLists(ctx) {
@@ -57,7 +72,9 @@ export function diceLists(ctx) {
         if (traits.length) {
             out.push({ title: 'Trait names for "specifics" (name, or name: what it is called)', lines: [{ text: traits.map(t => (t.label && t.label !== t.key.replace(/_/g, ' ') ? `${t.key}: ${t.label}` : t.key)).join('; ') }] });
         }
-        const aliases = Object.entries(cast.requests.aliases);
+        // U-12a (2026-12-14): only the aliases the player's messages in this call use, so a word the
+        // player never wrote ("doggo: category canine") can't be mistaken for what the player asked.
+        const aliases = Object.entries(cast.requests.aliases).filter(([w]) => usesWord(ctx.playerText, w));
         if (aliases.length) {
             out.push({
                 title: 'Words this setting uses (word: what it means)',

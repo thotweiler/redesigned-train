@@ -6,9 +6,10 @@ message that caused it, so swipes, edits, deletes and branches keep it right aut
 Before the narrator writes, it adds a few short factual lines to the prompt, under a hard token
 cap.
 
-**Version 0.5.2.** Since 0.5.0, an optional second model, picked from your Connection Profiles (the
+**Version 0.5.3.** Since 0.5.0, an optional second model, picked from your Connection Profiles (the
 utility call), reads each message you send before the narrator writes, so you can ask for characters
-in plain English; 0.5.1 and 0.5.2 make its instructions clearer and turn its thinking off. A setting can use any mix of three files, or none:
+in plain English; 0.5.1 to 0.5.3 make its instructions clearer, turn its thinking off, and show it
+only the setting words you actually use. A setting can use any mix of three files, or none:
 
 - **Dice cast** (character generator): species, body plans, traits, word lists, variants and what
   you can ask for. It holds no characters; characters are what rolling it makes, kept per chat.
@@ -73,7 +74,7 @@ What you get:
   for a bug report.
 
 Coming next: who is where, a ledger of facts the story established, contradiction flags and time
-skips (0.5.3 and 0.5.4); then character profiles, scale and space for different body plans,
+skips (0.5.4 and 0.5.5); then character profiles, scale and space for different body plans,
 relationships, and plot.
 
 ## Requirements

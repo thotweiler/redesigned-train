@@ -594,7 +594,8 @@ export class Engine {
         const base = rebuild({ ...this.rebuildArgs(), chat: chat.slice(0, upTo) });
         const enabled = this.enabledIds();
         const entries = chatToRead(chat, lastPatchedIndex(chat, userIdx), userIdx);
-        const ctx = this.utilityCtx(base.state, userIdx);
+        // U-12a: the player's messages this call reads, so the lists show only the aliases they use.
+        const ctx = { ...this.utilityCtx(base.state, userIdx), playerText: entries.filter(e => e.who === 'player').map(e => e.text).join('\n') };
         const fields = builtFields(this.registry, enabled);
         const lists = utilityLists(this.registry, enabled, ctx);
         const input = await buildInput({ fields, lists, entries, countTokens: (t) => this.host.countTokens(t), cap });
