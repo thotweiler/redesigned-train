@@ -548,7 +548,7 @@ export class Engine {
         let r;
         try {
             r = await runUtilityCall({
-                send: (messages, { signal }) => this.host.callUtility(status.profileId, messages, { signal, maxTokens: UTILITY_REQUEST.maxTokens, temperature: UTILITY_REQUEST.temperature }),
+                send: (messages, { signal }) => this.host.callUtility(status.profileId, messages, { signal, maxTokens: UTILITY_REQUEST.maxTokens, temperature: UTILITY_REQUEST.temperature, reasoningEffort: UTILITY_REQUEST.reasoningEffort }),
                 messages: input.messages,
                 timeoutMs: settings.timeoutSec * 1000,
                 retries: settings.retries,
@@ -666,7 +666,7 @@ export class Engine {
             let r;
             try {
                 r = await runUtilityCall({
-                    send: (messages, { signal }) => this.host.callUtility(status.profileId, messages, { signal, maxTokens: UTILITY_REQUEST.maxTokens, temperature: UTILITY_REQUEST.temperature }),
+                    send: (messages, { signal }) => this.host.callUtility(status.profileId, messages, { signal, maxTokens: UTILITY_REQUEST.maxTokens, temperature: UTILITY_REQUEST.temperature, reasoningEffort: UTILITY_REQUEST.reasoningEffort }),
                     messages: e.messages,
                     timeoutMs: settings.timeoutSec * 1000,
                     retries: settings.retries,

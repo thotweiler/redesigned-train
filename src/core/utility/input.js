@@ -18,7 +18,7 @@ import { namedIn, stripDialogueTags } from '../display.js';
 export const UTILITY_RULES = [
     'You read a roleplay chat for Story Engine, a story tracker. You never write story. You report what the player\'s new message asks for and what the narrator\'s replies introduced, as one JSON object and nothing else: no code fence, no comment, no text before or after it.',
     'Rules:',
-    '- Use only ids, names and words from the lists below. Name characters by their id.',
+    '- Every id (characters, character kinds, request groups, encounter group kinds, places, regions) comes from the lists below. Name characters by their id. Trait values are the player\'s own words, not words from the lists.',
     '- Leave out every field that has nothing to report. {} is a correct answer when nothing happened.',
     '- Never give a number for anything tracked; a count of people is fine.',
     '- Free text is one sentence of 15 words or fewer.',

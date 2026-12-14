@@ -11,7 +11,7 @@ export const UTILITY_DEFAULTS = Object.freeze({ timeoutSec: 30, inputCap: 6000, 
 export const UTILITY_LIMITS = Object.freeze({ timeoutSec: [5, 300], inputCap: [1000, 100000], retries: [0, 2] });
 
 /** Sent with every utility request (U-3e). */
-export const UTILITY_REQUEST = Object.freeze({ maxTokens: 1500, temperature: 0.2 });
+export const UTILITY_REQUEST = Object.freeze({ maxTokens: 1500, temperature: 0.2, reasoningEffort: 'low' });
 
 /** One setting, clamped to its range; anything unreadable is the default. */
 export function clampSetting(key, value) {

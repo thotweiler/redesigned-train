@@ -6,7 +6,7 @@
 export const RESERVED_MODULES = Object.freeze({
     contact: 'Contact & senses (planned, after Phase 4b)',
     // Owners of utility-call patch fields not built yet (REQUIREMENTS.md U-13, 5.2).
-    continuity: 'Continuity ledger (Phase 3, v0.5.2)',
+    continuity: 'Continuity ledger (Phase 3, v0.5.3)',
     items: 'Items (Phase 4a)',
     knowledge: 'Knowledge and secrets (Phase 4a)',
     relationships: 'Relationships (Phase 4c)',

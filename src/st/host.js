@@ -3,7 +3,7 @@
 
 import { defaultRng } from '../core/util.js';
 
-export const EXTENSION_VERSION = '0.5.0';
+export const EXTENSION_VERSION = '0.5.1';
 export const SETTINGS_KEY = 'story_engine';
 export const PROMPT_KEY = 'story_engine';
 
@@ -164,14 +164,14 @@ function utilityProfiles() {
 }
 
 /**
- * One request to the utility model. The call's own max output tokens and temperature override the
- * profile's preset; the rest of the preset applies (U-3e; sillytavern-notes §7: includePreset is the
- * default and overridePayload is spread into the request). Returns the reply text.
+ * One request to the utility model. The call's own max output tokens, temperature and reasoning effort
+ * override the profile's preset; the rest of the preset applies (U-3e; sillytavern-notes §7:
+ * includePreset is the default and overridePayload is spread into the request). Returns the reply text.
  */
-async function callUtility(profileId, messages, { signal, maxTokens, temperature }) {
+async function callUtility(profileId, messages, { signal, maxTokens, temperature, reasoningEffort }) {
     const service = ctx().ConnectionManagerRequestService;
     if (!service?.sendRequest) throw new Error('Connection Manager is not available');
-    const r = await service.sendRequest(profileId, messages, maxTokens, { stream: false, signal, extractData: true, includePreset: true }, { temperature });
+    const r = await service.sendRequest(profileId, messages, maxTokens, { stream: false, signal, extractData: true, includePreset: true }, { temperature, reasoning_effort: reasoningEffort });
     if (typeof r === 'string') return r;
     return String(r?.content ?? '');
 }
