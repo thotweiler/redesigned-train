@@ -39,7 +39,7 @@ export function utilityTurnLog(turn, at, { dropped = null } = {}) {
         text: `Utility call for your message #${at}: done in ${seconds(u.ms)} (${plural(u.attempts ?? 1, 'attempt')}); read ${plural(read, 'narrator reply', 'narrator replies')}; ${plural((turn.changes ?? []).length, 'change')} and ${plural((turn.requests ?? []).length, 'roll request')}.`,
     });
     if (dropped) {
-        out.push({ ...base, level: 'warn', text: `The utility call's patch on your message #${at} was removed: ${dropped} (S-10b). The call runs again at your next send, swipe or edit.` });
+        out.push({ ...base, level: 'warn', text: `The utility call's patch on your message #${at} was removed: ${dropped}. The call runs again at your next send, swipe or edit.` });
         return out;
     }
     if (Array.isArray(u.notRead) && u.notRead.length) {

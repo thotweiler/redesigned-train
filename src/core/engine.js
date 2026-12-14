@@ -69,6 +69,8 @@ import { formatValue, parseMeasurement } from './fields.js';
 import { MADE_FROM_LABEL } from './roster.js';
 import { formatDuration } from './clock.js';
 import { HUD_FORMAT } from './hud-format.js';
+import { placeRef, presentPlace, rosterAt, rosterIds, rosterInUse, statusOf, statusWords, tierOf, whereaboutsOf } from './presence.js';
+import { freeTextProblems } from './profile-keys.js';
 
 const SKIP_TYPES = new Set(['quiet', 'impersonate']);
 const NEW_REPLY_TYPES = new Set(['normal', 'swipe', 'regenerate', undefined]);
@@ -139,6 +141,7 @@ export class Engine {
             cast: this.chatCast?.cast ?? null,
             setting: this.chatSetting?.setting ?? null,
             library: this.libraryNow(),
+            group: this.host.getGroup?.() ?? null,
         });
         // Calls that stored nothing are kept for this session only (U-1g, U-5c).
         const chatId = this.host.getChatId();
@@ -159,7 +162,7 @@ export class Engine {
             registry: this.registry,
             enabledIds: this.enabledIds(),
             log: result.log,
-            ctx: { ...this.castCtx(), pendingRollSet: this.pending?.rollSet ?? null, replyIdx: this.pending?.replyIdx ?? null },
+            ctx: { ...this.castCtx(), ...this.presenceCtx(result.state), pendingRollSet: this.pending?.rollSet ?? null, replyIdx: this.pending?.replyIdx ?? null },
         });
         const prepared = await prepareLines(raw, count);
         for (const r of prepared.refused) {
@@ -472,6 +475,7 @@ export class Engine {
             cast: this.chatCast?.cast ?? null,
             setting: this.chatSetting?.setting ?? null,
             library: this.libraryNow(),
+            group: this.host.getGroup?.() ?? null,
         };
     }
 
@@ -678,7 +682,7 @@ export class Engine {
             }
             if (r.outcome === 'stopped') return { ok: false, why: 'Stopped.', results, report: evalReport(results, { version: this.host.versions?.().extension, profile: status.profileName }) };
             const score = r.outcome === 'ok' || r.outcome === 'unreadable'
-                ? scoreReply(e.expected, r.text ?? JSON.stringify(r.patch ?? {}), { ownerBuilt: e.ownerBuilt ?? [] })
+                ? scoreReply(e.expected, r.text ?? JSON.stringify(r.patch ?? {}), { ownerBuilt: e.ownerBuilt ?? [], playerId: e.playerId ?? null })
                 : { score: 0, pass: false, matched: [], missed: [], extra: [] };
             const res = { id: e.id, covers: e.covers, title: e.title, expected: e.expected, reply: r.text ?? null, outcome: r.outcome, problems: r.problems, ms: r.ms, ...score };
             results.push(res);
@@ -1536,6 +1540,9 @@ export class Engine {
         for (const i of Object.values(r.state.setting?.improvised ?? {})) add(i);
         for (const g of Object.values(setting.regions ?? {})) add(g);
         for (const f of Object.values(setting.factions ?? {})) add(f);
+        // The place [Present] names when no space is built, or on a move turn (LF-2 notes).
+        const place = presentPlace(r.state, { library: this.libraryNow(), userIdx: lastUserIndex(this.host.getChat()) });
+        if (place) out.add(place);
         return [...out];
     }
 
@@ -1704,6 +1711,87 @@ export class Engine {
         }
     }
 
+    /**
+     * What the presence lines need (LF-2, LF-3, P-2): the setting and library, the names a line may use, and
+     * the player's latest message (its text and index), whose names pick the [Absent] lines.
+     */
+    presenceCtx(state) {
+        const chat = this.host.getChat();
+        const u = lastUserIndex(chat);
+        return {
+            setting: this.settingNow(),
+            library: this.libraryNow(),
+            userIdx: u === -1 ? null : u,
+            userText: u === -1 ? '' : String(chat[u]?.mes ?? ''),
+            knownNames: this.knownNames(),
+            group: state?.group ?? null,
+        };
+    }
+
+    // ---- Who is where (P-1b, P-1d, P-3, P-5, U-19): hand changes in the panel -----------------------
+
+    /**
+     * Mark a character present or not present (P-1d). Before your first message it is the chat-start roster
+     * (P-1b). A hand change, tied to your latest message, with undo.
+     */
+    async setPresent(charId, present = true) {
+        const r = this.last ?? this.refresh();
+        const c = r.state.roster.characters[charId];
+        if (!c) return { ok: false, reason: 'There is no such character.' };
+        if (c.madeFrom === 'persona') return { ok: false, reason: `${c.name} is the player's character, who is always present.` };
+        return this.handEdit({ module: 'scene', type: present ? 'present.join' : 'present.leave', data: { ids: [charId] } });
+    }
+
+    /** Set who is present besides the player's character, all at once (P-1b, P-1d). */
+    async setRoster(ids) {
+        return this.handEdit({ module: 'scene', type: 'present.set', data: { present: Array.isArray(ids) ? ids : [] } });
+    }
+
+    /** Set a character's status by hand (P-5: the only way to bring a dead character back). */
+    async setStatus(charId, status, cause = '') {
+        const text = String(cause ?? '').trim();
+        if (text) {
+            const problems = freeTextProblems(text);
+            if (problems.length) return { ok: false, reason: `The cause ${problems.join('; ')}.` };
+        }
+        return this.handEdit({ module: 'scene', type: 'status.set', data: { char: charId, status: String(status ?? '').trim().toLowerCase(), cause: text || null } });
+    }
+
+    /** Set where an absent character is (P-3); an empty place clears it, so the schedule or profile decides again. */
+    async setWhereabouts(charId, place) {
+        const text = String(place ?? '').trim();
+        if (!text) return this.handEdit({ module: 'scene', type: 'whereabouts.set', data: { char: charId, place: null } });
+        const p = placeRef(text, { library: this.libraryNow(), setting: this.settingNow() });
+        if (!p.ok) return { ok: false, reason: `The place ${p.why}.` };
+        return this.handEdit({ module: 'scene', type: 'whereabouts.set', data: { char: charId, place: p.place, ref: p.ref } });
+    }
+
+    /**
+     * Who was present for one reply besides the player's character, for the character strip: ids, or null
+     * when the roster isn't in use (the strip then matches names in the reply, as before v0.5.5).
+     */
+    rosterAt(mesId) {
+        const r = this.last ?? this.refresh();
+        if (!rosterInUse(r.state)) return null;
+        return rosterAt(r.state, mesId, this.settingNow()) ?? [];
+    }
+
+    /** Who is where now: the roster, and each other character's status and whereabouts (panel). */
+    presenceNow() {
+        const r = this.last ?? this.refresh();
+        const setting = this.settingNow();
+        const library = this.libraryNow();
+        const roster = rosterIds(r.state, setting);
+        const inUse = rosterInUse(r.state);
+        const place = presentPlace(r.state, { library, userIdx: lastUserIndex(this.host.getChat()) });
+        const others = Object.values(r.state.roster.characters).filter(c => c.madeFrom !== 'persona').map(c => {
+            const st = statusOf(r.state, c, setting);
+            const w = whereaboutsOf(r.state, c, { setting, library });
+            return { id: c.id, name: c.name, present: roster.includes(c.id), status: st.word, statusSrc: st.src, cause: st.cause, whereabouts: w.place, whereaboutsHow: w.how, position: r.state.scene.positions?.[c.id] ?? null, intensity: r.state.scene.intensity?.[c.id] ?? null, tier: tierOf(c), member: Boolean(r.state.group?.members?.some(m => m.id === c.id)) };
+        });
+        return { inUse, place, roster, statuses: statusWords(setting), others };
+    }
+
     /** One character as the panel shows it (traits, body sizes, core inputs, what can be done). */
     characterView(charId) {
         const r = this.last ?? this.refresh();
@@ -1712,13 +1800,14 @@ export class Engine {
         const cc = this.chatCast;
         const cast = cc?.cast;
         const body = this.deriveFor(c.id).scale;
-        const core = characterCoreInputs(c, { setting: this.chatSetting?.setting ?? null }).inputs;
+        const st = statusOf(r.state, c, this.settingNow());
+        const core = characterCoreInputs(c, { setting: this.chatSetting?.setting ?? null, status: st }).inputs;
         return {
             id: c.id,
             name: c.name,
             madeFrom: c.madeFrom,
             label: MADE_FROM_LABEL[c.madeFrom] ?? c.madeFrom,
-            present: r.state.scene.present.includes(c.id),
+            present: rosterIds(r.state, this.settingNow()).includes(c.id),
             traits: Object.entries(c.fields).filter(([k]) => k !== 'body_variation')
                 .map(([k, f]) => `${k.replace(/_/g, ' ')}: ${formatValue(f)}${f.src === 'roll' ? ' 🎲' : ''}${f.parts ? ' (+🎲)' : ''}`).join(' · '),
             body: body?.ok
@@ -1729,7 +1818,7 @@ export class Engine {
             profileRemoved: c.profileRemoved ?? null,
             ownRules: c.rules?.fields ? Object.entries(c.rules.fields).map(([k, x]) => `${k.replace(/_/g, ' ')} ${x.kind === 'changeable' ? 'changeable' : (x.event ? 'change-event only' : 'fixed')}`).join(', ') : null,
             can: {
-                promote: Boolean(cast) && c.madeFrom === 'invented',
+                promote: Boolean(cast) && c.madeFrom === 'invented' && c.origin?.how !== 'card',
                 reroll: Boolean(cast) && c.madeFrom === 'rolled' && Boolean(c.castRef?.kind),
                 updateToCurrentCast: Boolean(cast) && c.castRef?.cast === cast.id && c.castRef.hash !== cc.hash,
             },

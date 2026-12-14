@@ -4,6 +4,8 @@
 //
 // A structured line: { format: 'LF-4', slots: {...}, names: [character ids], changedAt: message index }
 //   LF-1  slots { weekday, date, time, timeOfDay, season, weather, temperature }
+//   LF-2  slots { space, names: [name, ...] }   the player's character's name first
+//   LF-3  slots { name, status, place }
 //   LF-4  slots { name, kind, pairs: [[label, value], ...] }
 //   LF-5  slots { name, pairs }
 //   LF-6  slots { name, pairs }
@@ -21,8 +23,8 @@ export const INSTRUCTION_BLOCK_HEADER = 'For this reply only:';
  */
 export const LINE_FORMATS = Object.freeze({
     'LF-1': { tag: '[Time]', priority: 1000, worstCase: '40', built: true, format: '[Time] It is <weekday> <date>, <time> (<time of day>, <season>). Weather: <weather>, <temperature> °F.' },
-    'LF-2': { tag: '[Present]', priority: 950, worstCase: '13 + 9n', format: '[Present] In <Space>: <player\'s character>, <Name>, <Name>.' },
-    'LF-3': { tag: '[Absent]', priority: 750, worstCase: '28', format: '[Absent] <Name> is <status>; whereabouts: <place>.' },
+    'LF-2': { tag: '[Present]', priority: 950, worstCase: '13 + 9n', built: true, format: '[Present] In <Space>: <player\'s character>, <Name>, <Name>.' },
+    'LF-3': { tag: '[Absent]', priority: 750, worstCase: '28', built: true, format: '[Absent] <Name> is <status>; whereabouts: <place>.' },
     'LF-4': { tag: '[New character]', priority: 800, worstCase: '18 + 35p', built: true, format: '[New character] <Name> (<character kind or encounter group kind>): <label>: <value>; <label>: <value>.' },
     'LF-5': { tag: '[New character details]', priority: 400, worstCase: '15 + 35p', built: true, format: '[New character details] <Name>: <label>: <value>; <label>: <value>.' },
     'LF-6': { tag: '[Promoted]', priority: 800, worstCase: '19 + 35p', built: true, format: '[Promoted] <Name> is now a recurring character: <label>: <value>; <label>: <value>.' },
@@ -79,6 +81,8 @@ export const SLOT_LIMITS = Object.freeze({ name: 8, label: 4, value: 30, freeTex
 /** Which limit each slot of a built format has (I-13). Pairs: label and value. */
 export const SLOT_KINDS = Object.freeze({
     'LF-1': { weekday: 'label', date: 'value', time: 'value', timeOfDay: 'label', season: 'label', weather: 'value', temperature: 'value' },
+    'LF-2': { space: 'name', names: 'name' },
+    'LF-3': { name: 'name', status: 'label', place: 'freeText' },
     'LF-4': { name: 'name', kind: 'label' },
     'LF-5': { name: 'name' },
     'LF-6': { name: 'name' },
@@ -99,6 +103,8 @@ export function renderLine(line) {
     const s = line.slots;
     switch (line.format) {
         case 'LF-1': return `[Time] It is ${s.weekday} ${s.date}, ${s.time} (${s.timeOfDay}, ${s.season}). Weather: ${s.weather}, ${s.temperature} °F.`;
+        case 'LF-2': return `[Present] In ${s.space}: ${s.names.join(', ')}.`;
+        case 'LF-3': return `[Absent] ${s.name} is ${s.status}; whereabouts: ${s.place}.`;
         case 'LF-4': return `[New character] ${s.name} (${s.kind}): ${PAIRS(s.pairs)}.`;
         case 'LF-5': return `[New character details] ${s.name}: ${PAIRS(s.pairs)}.`;
         case 'LF-6': return `[Promoted] ${s.name} is now a recurring character: ${PAIRS(s.pairs)}.`;
@@ -109,7 +115,11 @@ export function renderLine(line) {
 /** Render a line whose slots are not cleaned yet (the panel's roll preview). */
 export function renderCleaned(line) {
     const slots = {};
-    for (const [k, v] of Object.entries(line.slots)) slots[k] = k === 'pairs' ? v.map(([l, x]) => [cleanValue(l), cleanValue(x)]) : (CODE_SLOTS[line.format]?.includes(k) ? String(v) : cleanValue(v));
+    for (const [k, v] of Object.entries(line.slots)) {
+        slots[k] = k === 'pairs' ? v.map(([l, x]) => [cleanValue(l), cleanValue(x)])
+            : Array.isArray(v) ? v.map(cleanValue)
+                : (CODE_SLOTS[line.format]?.includes(k) ? String(v) : cleanValue(v));
+    }
     return renderLine({ ...line, slots });
 }
 
@@ -118,6 +128,8 @@ const PAIRS_RE = `(${PAIR_RE}(?:; ${PAIR_RE})*)`;
 /** The pattern each built format's rendered line must match (I-7). */
 export const LINE_PATTERNS = Object.freeze({
     'LF-1': /^\[Time\] It is ([^,:;()]+?) ([^,:;()]+), (\d{1,2}:\d{2} [AP]M) \(([^,:;()]+), ([^,:;()]+)\)\. Weather: ([^:;]+), (-?\d+(?:\.\d+)?) °F\.$/,
+    'LF-2': /^\[Present\] In ([^:;]+): ([^:;,]+(?:, [^:;,]+)*)\.$/,
+    'LF-3': /^\[Absent\] ([^:;()]+?) is ([^:;,()]+); whereabouts: ([^:;]+)\.$/,
     'LF-4': new RegExp(`^\\[New character\\] ([^:;()]+) \\(([^:;()]+)\\): ${PAIRS_RE}\\.$`),
     'LF-5': new RegExp(`^\\[New character details\\] ([^:;()]+): ${PAIRS_RE}\\.$`),
     'LF-6': new RegExp(`^\\[Promoted\\] ([^:;()]+) is now a recurring character: ${PAIRS_RE}\\.$`),
@@ -130,6 +142,13 @@ export function parseLine(text) {
         if (!m) continue;
         if (id === 'LF-1') {
             return { format: id, subject: 'the in-world time', pairs: [['weekday', m[1]], ['date', m[2]], ['time', m[3]], ['time of day', m[4]], ['season', m[5]], ['weather', m[6]], ['temperature', m[7]]], names: [], values: [m[6]] };
+        }
+        if (id === 'LF-2') {
+            const names = m[2].split(', ');
+            return { format: id, subject: m[1], pairs: [], names: [m[1], ...names], values: [], n: names.length };
+        }
+        if (id === 'LF-3') {
+            return { format: id, subject: m[1], pairs: [['status', m[2]], ['whereabouts', m[3]]], names: [m[1]], values: [m[3]] };
         }
         const name = m[1];
         const pairs = m[id === 'LF-4' ? 3 : 2].split('; ').map(x => { const i = x.indexOf(': '); return [x.slice(0, i), x.slice(i + 2)]; });

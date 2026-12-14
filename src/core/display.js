@@ -227,10 +227,13 @@ const DLG_LONE = /\s?SEMARKD(\d+)X/g;
  *
  * @param {{ getSettings: () => { hudBar: boolean, characterStrip: boolean, dialogueHover: boolean },
  *           getCharacters: () => object[],
- *           getReading?: (messageId: number) => object|null|undefined }} deps
- *   getCharacters: characters other than the player's; getReading: the stored HUD reading
+ *           getReading?: (messageId: number) => object|null|undefined,
+ *           getRoster?: (messageId: number) => object[]|null }} deps
+ *   getCharacters: characters other than the player's; getReading: the stored HUD reading; getRoster: the
+ *   characters other than the player's present for that reply, or null when the roster isn't in use (then
+ *   the strip shows the characters the reply names, as before Phase 3; C-R12)
  */
-export function createDisplayFormatter({ getSettings, getCharacters, getReading = () => null }) {
+export function createDisplayFormatter({ getSettings, getCharacters, getReading = () => null, getRoster = () => null }) {
     const stash = new Map();
     let n = 0;
     const put = (v) => {
@@ -260,7 +263,7 @@ export function createDisplayFormatter({ getSettings, getCharacters, getReading 
             if (values) {
                 let rest = lines.slice(first + 1);
                 while (rest.length && rest[0].trim() === '') rest = rest.slice(1);
-                const id = put({ hud: values, text: out });
+                const id = put({ hud: values, text: out, mid: Number.isInteger(mid) ? mid : null });
                 // With the bar off, the HUD line stays as written and the strip goes under it.
                 out = s.hudBar
                     ? [MARK('H', id), '', ...rest].join('\n')
@@ -281,7 +284,8 @@ export function createDisplayFormatter({ getSettings, getCharacters, getReading 
             stash.delete(Number(id));
             if (!v) return '';
             const bar = s.hudBar ? hudBarHtml(v.hud) : '';
-            const strip = s.characterStrip ? characterStripHtml(namedIn(v.text, getCharacters())) : '';
+            const roster = s.characterStrip && v.mid !== null ? getRoster(v.mid) : null;
+            const strip = s.characterStrip ? characterStripHtml(Array.isArray(roster) ? roster : namedIn(v.text, getCharacters())) : '';
             return bar + strip;
         });
         out = out.replace(DLG_AFTER_Q, (_m, q, id) => {

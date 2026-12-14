@@ -18,7 +18,7 @@ import { checkChatRequest, findCharacterKind } from './requests.js';
 export const DICE_FIELD_PROMPTS = Object.freeze({
     requests: [
         '"requests": new characters, or an encounter group, that the player asks for. Make one only when (a) the player writes out of character (OOC) and asks for characters or a group, or (b) the player\'s in-story text introduces unnamed people who have no profile, with a count or at least one stated trait. Unnamed people with neither, and people the narrator introduces, are extras, never requests.',
-        '  A request for characters: {"characterKind": "<a character kind id>", "count": <how many people>, "requestGroup": "<a request group id>" when the people are one of the request groups listed (roommates, a team), "specifics": {"<trait name>": "<value>"}, "bounds": {"<trait name>": [lowest, highest]} for a stated range, "ooc": true when the request is out of character}. A request group is never an encounter group kind: roommates are a request group of the character kind it names.',
+        '  A request for characters: {"characterKind": "<a character kind id>", "count": <how many people>, "requestGroup": "<a request group id>" when the people are one of the request groups listed (roommates, a team), "specifics": {"<trait name>": "<value>"}, "bounds": {"<trait name>": [lowest, highest]} for a stated range, "ooc": true when the request is out of character, "present": false when the people asked for are not in the scene (\"my brothers back home\")}. A request group is never an encounter group kind: roommates are a request group of the character kind it names.',
         '  A request for an encounter group (a band, a patrol, a crowd of extras of an encounter group kind listed): {"encounterGroupKind": "<an encounter group kind id>", "ooc": true when out of character}, plus "count" only when the player states a number. It has no "specifics".',
         '  "specifics": every trait the player states for the characters, even one that is not in the trait list. Keep the player\'s own trait name when no listed trait name means exactly the same ("favorite color": "green", never "likes": "green"). Each value is the player\'s own word, in the singular, as a short noun or adjective (who wrestles = wrestling). Never swap the player\'s word for a broader or narrower word: "dogs" is "species": "dog", never "category": "canine". When the player writes a word from the "Words this setting uses" list, use what it means (frosh = "year": "freshman"); otherwise never take a value from that list. A role in a faction is "faction": "<faction id>" and "faction role": "<role id>". Never put a name the player did not state.',
         '  When the player asks for a character kind, encounter group kind or request group that is not listed, still report it, with the player\'s word in the singular as its id ("pirates" = "pirate"): code tells the player why it was refused.',
@@ -70,7 +70,7 @@ export function diceLists(ctx) {
         }
         const traits = cast.requests.vocabulary.map(k => cast.traits[k]).filter(t => t && t.type !== 'hidden');
         if (traits.length) {
-            out.push({ title: 'Trait names for "specifics" (name, or name: what it is called)', lines: [{ text: traits.map(t => (t.label && t.label !== t.key.replace(/_/g, ' ') ? `${t.key}: ${t.label}` : t.key)).join('; ') }] });
+            out.push({ title: 'Trait names (name, or name: what it is called)', lines: [{ text: traits.map(t => (t.label && t.label !== t.key.replace(/_/g, ' ') ? `${t.key}: ${t.label}` : t.key)).join('; ') }] });
         }
         // U-12a (2026-12-14): only the aliases the player's messages in this call use, so a word the
         // player never wrote ("doggo: category canine") can't be mistaken for what the player asked.
@@ -135,9 +135,9 @@ function readCharacterRequest(item, ctx, tag, res, helpers) {
     // U-9a: in-story text is a request only for unnamed people with a count or at least one stated trait.
     const stated = Object.entries(rest).some(([k, v]) => normalizeFieldName(k) !== 'name' && v !== undefined && v !== null && v !== '');
     const named = typeof rest.name === 'string' && rest.name.trim();
-    if (!ooc && named) { note('warn', `${tag} was refused: in the story, a person the player names is an extra, not a request (U-9a). "${rest.name.trim()}" was not rolled.`); return; }
+    if (!ooc && named) { note('warn', `${tag} was refused: in the story, a person the player names is an extra, not a request. "${rest.name.trim()}" was not rolled.`); return; }
     if (!ooc && !stated && (item.count === undefined || item.count === null) && !item.requestGroup) {
-        note('warn', `${tag} was refused: in the story, people with no count and no stated trait are extras, not a request (U-9a).`);
+        note('warn', `${tag} was refused: in the story, people with no count and no stated trait are extras, not a request.`);
         return;
     }
     const chk = checkChatRequest(cast, { kind: item.characterKind, group: item.requestGroup, count: item.count, specifics: rest, bounds: item.bounds });
@@ -146,7 +146,7 @@ function readCharacterRequest(item, ctx, tag, res, helpers) {
     // F-14c: a request may not roll a second copy of a hand-written character.
     if (r.specifics.name) {
         const hit = handWrittenNamed(ctx.state, r.specifics.name);
-        if (hit) { note('warn', `${tag} was refused: ${hit.name} is a hand-written character, so the dice can't roll another ${r.specifics.name} (F-14c).`); return; }
+        if (hit) { note('warn', `${tag} was refused: ${hit.name} is a hand-written character, so the dice can't roll another ${r.specifics.name}.`); return; }
     }
     // F-14a: a filled unique role, or a role whose maximum the chat's characters already hold.
     let profile = null;
@@ -158,7 +158,7 @@ function readCharacterRequest(item, ctx, tag, res, helpers) {
     for (const n of chk.notes) note('info', `${tag}: ${n}`);
     const kindName = cast.kinds[r.kind]?.name ?? r.kind;
     note('info', `${tag} (${said(item)}): ${r.count} ${kindName.toLowerCase()}${r.count === 1 ? '' : 's'}${r.group ? ` in the request group ${r.group}` : ''}.`);
-    const made = helpers.newCharacters({ ...r, specifics: { ...r.specifics, ...r.kept }, profile, how: { how: 'requested', ooc } }, ctx);
+    const made = helpers.newCharacters({ ...r, specifics: { ...r.specifics, ...r.kept }, profile, how: { how: 'requested', ooc }, present: item.present === false ? false : undefined }, ctx);
     res.changes.push(...made.changes);
     res.requests.push(made.request);
 }
@@ -202,10 +202,10 @@ function checkRole(ctx, factionAsked, roleAsked, count) {
     const def = f.roles[roleId] ?? {};
     const holders = Object.values(ctx.state.roster.characters).filter(c => c.profile?.faction === f.id && c.profile?.factionRole === roleId);
     const who = holders.map(c => `${c.name}${c.madeFrom === 'hand-written' ? ' (hand-written)' : ''}`).join(', ');
-    if (def.unique && holders.length) return { ok: false, reason: `${f.name} has one ${roleId}, and it is already ${who} (F-14a).` };
-    if (def.unique && count > 1) return { ok: false, reason: `${f.name} has only one ${roleId}, and the request asks for ${count} (F-14a).` };
+    if (def.unique && holders.length) return { ok: false, reason: `${f.name} has one ${roleId}, and it is already ${who}.` };
+    if (def.unique && count > 1) return { ok: false, reason: `${f.name} has only one ${roleId}, and the request asks for ${count}.` };
     if (Number.isInteger(def.max) && holders.length + count > def.max) {
-        return { ok: false, reason: `${f.name} has at most ${def.max} ${roleId}${def.max === 1 ? '' : 's'}; ${holders.length} ${holders.length === 1 ? 'is' : 'are'} already in this chat${who ? ` (${who})` : ''}, so ${count} more would be too many (F-14a).` };
+        return { ok: false, reason: `${f.name} has at most ${def.max} ${roleId}${def.max === 1 ? '' : 's'}; ${holders.length} ${holders.length === 1 ? 'is' : 'are'} already in this chat${who ? ` (${who})` : ''}, so ${count} more would be too many.` };
     }
     return { ok: true, profile: { faction: f.id, factionRole: roleId } };
 }
@@ -237,11 +237,11 @@ function readEncounterRequest(item, ctx, tag, res) {
         note('warn', `${tag} was refused: this dice cast has no encounter group kind "${item.encounterGroupKind}"${all.length ? ` (it has: ${all.join(', ')})` : ''}.`);
         return;
     }
-    if (!ctx.setting || ctx.setting.builtIn) { note('warn', `${tag} was refused: encounter groups are off: they need a setting file (F-9).`); return; }
+    if (!ctx.setting || ctx.setting.builtIn) { note('warn', `${tag} was refused: encounter groups are off: they need a setting file.`); return; }
     const region = encounterRegion(ctx);
     const regionName = ctx.setting.regions?.[region]?.name ?? region;
     if (g.regions?.length && !g.regions.includes(region)) {
-        note('warn', `${tag} was refused: a ${g.name.toLowerCase()} is never met in ${regionName ?? 'this region'}; it is met only in ${g.regions.map(r => ctx.setting.regions?.[r]?.name ?? r).join(', ')} (F-14b).`);
+        note('warn', `${tag} was refused: a ${g.name.toLowerCase()} is never met in ${regionName ?? 'this region'}; it is met only in ${g.regions.map(r => ctx.setting.regions?.[r]?.name ?? r).join(', ')}.`);
         return;
     }
     const { faction } = takeFaction(isPlainObject(item.specifics) ? item.specifics : {});
@@ -249,7 +249,7 @@ function readEncounterRequest(item, ctx, tag, res) {
         const want = String(faction).trim().toLowerCase();
         const f = Object.values(ctx.setting.factions ?? {}).find(x => x.id.toLowerCase() === want || x.name.toLowerCase() === want);
         if (!f) { note('warn', `${tag} was refused: "${faction}" isn't a faction in this chat's setting file.`); return; }
-        if (!(g.factions ?? []).includes(f.id)) { note('warn', `${tag} was refused: a ${g.name.toLowerCase()} never belongs to ${f.name} (F-14b).`); return; }
+        if (!(g.factions ?? []).includes(f.id)) { note('warn', `${tag} was refused: a ${g.name.toLowerCase()} never belongs to ${f.name}.`); return; }
     }
     const [lo, hi] = g.size ?? [1, 1];
     let count;
@@ -279,6 +279,8 @@ function readEncounterRequest(item, ctx, tag, res) {
             },
         });
     });
+    // P-1e: the members are present for the reply that introduces them, unless the request says not.
+    if (item.present !== false) res.changes.push({ module: 'scene', type: 'present.join', origin: 'request', data: { ids: [...ids] } });
     res.requests.push({ type: 'encounter', data: { chars: ids, groupKind: g.id, group: groupId, leader: g.leader ? ids[0] : null, region } });
     note('info', `${tag} (${said(item)}): a ${g.name.toLowerCase()} of ${count}${regionName ? ` in ${regionName}` : ''}.`);
 }

@@ -13,16 +13,19 @@
 
 import { PATCH_FIELDS } from '../reserved.js';
 import { namedIn, stripDialogueTags } from '../display.js';
+import { rosterIds, rosterInUse, statusOf } from '../presence.js';
+import { movementModesOf } from '../trait-reports.js';
 
 /** The fixed part of the utility prompt. Every field entry comes from the module that reads it. */
 export const UTILITY_RULES = [
     'You read a roleplay chat for Story Engine, a story tracker. You never write story. You report what the player\'s new message asks for and what the narrator\'s replies introduced, as one JSON object and nothing else: no code fence, no comment, no text before or after it.',
     'Rules:',
-    '- Every id (characters, character kinds, request groups, encounter group kinds, places, regions) comes from the lists below. Name characters by their id. Trait values are the player\'s own words, not words from the lists.',
-    '- Leave out every field that has nothing to report. {} is a correct answer when nothing happened.',
+    '- Every id (characters, character kinds, request groups, encounter group kinds, places, regions) comes from the lists below. Name characters by their id. Trait values are the words the text uses, not words from the lists.',
+    '- Leave out every field that has nothing to report.',
     '- Never give a number for anything tracked; a count of people is fine.',
-    '- Free text is one sentence of 15 words or fewer.',
+    '- Free text is one sentence of 15 words or fewer, with no pronoun (he, she, they, him, her, them, his, hers, their: repeat the name instead) and no hedge word (maybe, perhaps, probably, possibly, somewhat, seems, might).',
     '- The player marks out-of-character text with "OOC"; everything else the player writes is in the story.',
+    '- "origin" is "user" when the player\'s new message states the change, "narrator" when a narrator reply states it.',
     'Fields:',
 ].join('\n');
 
@@ -35,7 +38,7 @@ export function builtFields(registry, enabled) {
         if (!mod || !enabled.has(mod.id)) continue;
         const tf = mod.turnFields?.[field];
         if (!tf || typeof tf.read !== 'function') continue;
-        out.push({ field, module: mod.id, prompt: String(tf.prompt ?? `"${field}"`), read: tf.read });
+        out.push({ field, module: mod.id, prompt: String(tf.prompt ?? `"${field}"`), read: tf.read, order: Number.isFinite(tf.order) ? tf.order : 50, always: tf.always === true });
     }
     return out;
 }
@@ -49,15 +52,26 @@ const WHAT = { persona: 'the player\'s character', invented: 'extra', rolled: 'r
  */
 export function utilityLists(registry, enabled, ctx) {
     const sections = [];
-    const present = new Set(ctx.state.scene?.present ?? []);
+    const present = new Set(rosterIds(ctx.state, ctx.setting));
+    const inUse = rosterInUse(ctx.state, { utilityOn: true });
     const chars = Object.values(ctx.state.roster.characters);
     if (chars.length) {
         sections.push({
-            title: 'Characters (id: name, what)',
+            title: 'Characters (id: name, what; "present" marks who was in the scene before the player\'s new message)',
             lines: chars.map(c => {
-                const what = c.encounter ? `extra, ${ctx.cast?.encounterGroupKinds?.[c.encounter.groupKind]?.name?.toLowerCase() ?? 'encounter group'} member` : WHAT[c.madeFrom] ?? c.madeFrom;
+                const what = c.origin?.how === 'card' ? 'group chat member'
+                    : c.encounter ? `extra, ${ctx.cast?.encounterGroupKinds?.[c.encounter.groupKind]?.name?.toLowerCase() ?? 'encounter group'} member` : WHAT[c.madeFrom] ?? c.madeFrom;
+                const notes = [what];
+                if (c.unnamed) notes.push('no name yet');
+                if (c.madeFrom !== 'persona') {
+                    const st = statusOf(ctx.state, c, ctx.setting);
+                    if (st.core !== 'active' || st.word !== 'active') notes.push(st.word);
+                }
+                const modes = movementModesOf(c);
+                if (modes.length) notes.push(`movement modes: ${modes.join(', ')}`);
+                if (inUse && present.has(c.id)) notes.push('present');
                 const keep = c.madeFrom === 'persona' || present.has(c.id);
-                return { text: `${c.id}: ${c.name} (${what})`, cut: keep ? null : { kind: 'character', lastSeen: ctx.lastSeenCharacter(c) } };
+                return { text: `${c.id}: ${c.name} (${notes.join(', ')})`, cut: keep ? null : { kind: 'character', lastSeen: ctx.lastSeenCharacter(c) } };
             }),
         });
     }

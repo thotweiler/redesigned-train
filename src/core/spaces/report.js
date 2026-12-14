@@ -11,7 +11,7 @@ import { isPlainObject } from '../util.js';
 import { characterCoreInputs } from '../core-inputs.js';
 
 export const SPACE_PROMPTS = Object.freeze({
-    space: '"space": where the player\'s new message takes the player\'s character, when it goes into or names a place it is not in now. {"libraryId": "<id>"} for a library space; otherwise {"spaceKind": "<space kind id>", "name": "<the place\'s name, or the player\'s own words for it, such as my room>"}, plus "ownerId": "<character id>" when the text says whose place it is ("my room", or the narrator\'s "your room", is the player\'s character\'s, so its id), and "builtFor": "owner" when the text says the place is built for its owner, or for the owner\'s own size or sort of body (a bear\'s den built to fit a bear), or "<size class id>" only when the text names one of the size classes listed; otherwise leave "builtFor" out. A place of a space kind marked "built for its owner" needs only "ownerId": give "builtFor" for it only when the text names a size class. Leave "space" out when the player\'s character stays where it is.',
+    space: '"space": where the player\'s new message takes the player\'s character, when it goes into or names a place it is not in now. {"libraryId": "<id>"} when the place is a library space or a spot inside one (its front desk, its window), even when the text says whose place it is; otherwise {"spaceKind": "<space kind id>", "name": "<the place\'s name, or the player\'s own words for it, such as my room>"}, plus "ownerId": "<character id>" when the text says whose place it is ("my room", or the narrator\'s "your room", is the player\'s character\'s, so its id), and "builtFor": "owner" when the text says the place is built for its owner, or for the owner\'s own size or sort of body (a bear\'s den built to fit a bear), or "<size class id>" only when the text names one of the size classes listed; otherwise leave "builtFor" out. A place of a space kind marked "built for its owner" needs only "ownerId": give "builtFor" for it only when the text names a size class. Leave "space" out when the player\'s character stays where it is.',
     region: '"region": "<region id>" when the player\'s new message moves the player\'s character into another region.',
 });
 
@@ -71,7 +71,7 @@ export function readSpace(value, ctx) {
     const want = String(kindAsked ?? '').trim().toLowerCase();
     const kind = s?.spaceKinds?.[String(kindAsked ?? '').trim()] ?? Object.values(s?.spaceKinds ?? {}).find(k => k.id.toLowerCase() === want || k.name.toLowerCase() === want);
     if (!kind) {
-        note('warn', `Space: "${kindAsked ?? ''}" isn't a space kind of this setting (${Object.keys(s?.spaceKinds ?? {}).join(', ')}), so it was refused; the Location's words decide the space kind (SP-4).`);
+        note('warn', `Space: "${kindAsked ?? ''}" isn't a space kind of this setting (${Object.keys(s?.spaceKinds ?? {}).join(', ')}), so it was refused; the Location's words decide the space kind.`);
         return res;
     }
     const name = typeof value.name === 'string' ? value.name.trim().replace(/\s+/g, ' ') : '';

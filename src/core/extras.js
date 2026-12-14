@@ -6,10 +6,9 @@
 // It is read from the reply, so deleting that reply removes it (origin "reading", S-10e).
 
 import { isPlainObject, makeId } from './util.js';
+import { freeTextProblems } from './profile-keys.js';
 
-export const EXTRAS_PROMPT = '"extras": [{"name": "<name>", "oneLine": "<who they are, one sentence of 15 words or fewer>", "present": true or false}] for each new person a narrator reply introduced who is not in the character list. Use the name the story gives, or a short label such as "the bartender" when it gives none. "present": whether they are still in the scene after the player\'s new message.';
-
-const MAX_WORDS = 15;
+export const EXTRAS_PROMPT = '"extras": [{"name": "<name>", "oneLine": "<who they are, one sentence of 15 words or fewer>", "present": true or false, "unnamed": true}] for each new person a narrator reply introduced who is not in the character list. Use the name the story gives; when it gives none, use a short description such as "the bartender" and add "unnamed": true. "present": whether they are still in the scene after the player\'s new message.';
 
 /** Words in a free-text slot (U-14: 15 or fewer). */
 export function wordCount(text) {
@@ -33,28 +32,35 @@ export function readExtras(value, ctx) {
         if (wordCount(name) > 8) { note('warn', `${tag}: "${name.slice(0, 60)}" is too long for a name, so it was left out.`); return; }
         if (taken.has(name.toLowerCase())) { note('info', `${tag}: ${name} is already a character in this chat, so no new extra was made.`); return; }
         let line = typeof item.oneLine === 'string' ? item.oneLine.trim().replace(/\s+/g, ' ') : '';
-        if (line && wordCount(line) > MAX_WORDS) {
-            note('warn', `${tag}: ${name}'s line had more than ${MAX_WORDS} words, so it was left out (U-14).`);
+        // I-12a, I-12b: one sentence of 15 words or fewer, with no pronoun and no hedge word.
+        const problems = line ? freeTextProblems(line) : [];
+        if (problems.length) {
+            note('warn', `${tag}: ${name}'s line was left out: ${problems.join('; ')}.`);
             line = '';
         }
         taken.add(name.toLowerCase());
         const src = ctx.byHand ? 'you' : 'story';
         const fields = line ? { detail: { value: line, src } } : {};
+        const id = makeId('c', ctx.rng);
         res.changes.push({
             module: 'roster',
             type: 'character.create',
             origin: 'reading',
             data: {
-                id: makeId('c', ctx.rng),
+                id,
                 name,
                 madeFrom: 'invented',
                 origin: { how: 'extra' },
                 introduced: { present: item.present === true },
+                // P-12: known only by a description until the story or the player names them (US-34).
+                ...(item.unnamed === true ? { unnamed: true } : {}),
                 src,
                 fields,
             },
         });
-        note('info', `${tag}: ${name}${line ? `, ${line}` : ''}.`);
+        // Still in the scene after the player's message: present (US-3, US-6).
+        if (item.present === true) res.changes.push({ module: 'scene', type: 'present.join', origin: 'reading', data: { ids: [id] } });
+        note('info', `${tag}: ${name}${item.unnamed === true ? ' (no name yet)' : ''}${line ? `, ${line}` : ''}${item.present === true ? ', present' : ''}.`);
     });
     return res;
 }

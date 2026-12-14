@@ -27,6 +27,8 @@ import { isPlainObject } from './util.js';
 import { rulesOf } from './rules.js';
 import { NO_HEADER } from './files.js';
 import { EXTRAS_PROMPT, readExtras } from './extras.js';
+import { PRESENCE_PROMPTS, SCENE_CHANGES, presenceLines, readIntensity, readNames, readPositions, readPresent, readStatus, readWhereabouts } from './presence.js';
+import { MOVEMENT_MODE_CHANGE, TRAIT_PROMPTS, readChangeEvents, readMovementMode, readUpdates } from './trait-reports.js';
 
 /** A new character's origin: how it came in, and the group it was rolled in, if any. */
 function originOf(origin, turn) {
@@ -145,7 +147,16 @@ export const rosterModule = {
     core: true,
     slice: 'roster',
     initialState: () => ({ characters: {} }),
+    // The utility call's trait fields (US-11 to US-13, v0.5.5), read after the presence fields.
+    turnFields: {
+        updates: { prompt: TRAIT_PROMPTS.updates, read: readUpdates, order: 70 },
+        changeEvents: { prompt: TRAIT_PROMPTS.changeEvents, read: readChangeEvents, order: 70 },
+        movementMode: { prompt: TRAIT_PROMPTS.movementMode, read: readMovementMode, order: 70 },
+    },
     changes: {
+        // US-13: the movement mode in use, one of the character's movement modes.
+        'movement.mode': MOVEMENT_MODE_CHANGE,
+
         'character.create': {
             validate(data, ctx) {
                 if (!isPlainObject(data) || typeof data.id !== 'string' || !data.id) return { ok: false, reason: 'A new character needs an id.' };
@@ -181,6 +192,8 @@ export const rosterModule = {
                 if (data.placeholder) slice.characters[data.id].placeholder = true;
                 // An extra the narrator introduced: whether the utility call said it is still in the scene (US-3).
                 if (isPlainObject(data.introduced)) slice.characters[data.id].introduced = { present: data.introduced.present === true };
+                // Known only by a description ("the bartender") until a name is given (P-12).
+                if (data.unnamed === true) slice.characters[data.id].unnamed = true;
                 // A member of an encounter group (D-11a): its encounter group, kind and whether it leads.
                 if (isPlainObject(data.encounter) && typeof data.encounter.group === 'string') {
                     slice.characters[data.id].encounter = { group: data.encounter.group, groupKind: String(data.encounter.groupKind ?? ''), leader: Boolean(data.encounter.leader) };
@@ -269,25 +282,27 @@ export const rosterModule = {
                     return { ok: false, reason: `This setting doesn't allow ${field.replace(/_/g, ' ')} to change in the story. Only you can change it.` };
                 }
                 // F-15a: a change event may change an event-changeable trait whose source is below
-                // "you". One the player makes in the panel is a hand change of his own, so it may.
+                // "you". One the player makes in the panel, or states in a message (origin "user", U-18),
+                // is the player's own, so it may, and it is locked as the player's ("you").
                 const current = ctx.state.roster.characters[data.char].fields[field];
-                if (current?.src === 'you' && ctx.origin !== 'hand') {
+                const mine = ctx.origin === 'hand' || data.src === 'you';
+                if (current?.src === 'you' && !mine) {
                     return { ok: false, reason: `${charName(ctx, data.char)}'s ${field.replace(/_/g, ' ')} was set by you, so the story can't change it. Change it yourself in the panel.` };
                 }
                 const m = fitMeasurement(data, ctx, field);
                 if (!m.ok) return m;
-                return { ok: true, data: { ...m.data, field, cause: data.cause.trim() } };
+                return { ok: true, data: { ...m.data, field, cause: data.cause.trim(), ...(data.src === 'you' ? { src: 'you' } : {}) } };
             },
             apply(slice, data, ctx) {
                 const prev = slice.characters[data.char].fields[data.field];
-                const entry = fieldEntry(data, 'story', ctx.turn);
+                const entry = fieldEntry(data, data.src === 'you' ? 'you' : 'story', ctx.turn);
                 entry.changedBy = { cause: data.cause, from: prev ? formatValue(prev) : null };
                 slice.characters[data.char].fields[data.field] = entry;
                 return slice;
             },
             describe(data, ctx) {
                 const prev = ctx.state.roster.characters[data.char]?.fields[data.field];
-                return `CHANGE EVENT: ${charName(ctx, data.char)}'s ${data.field.replace(/_/g, ' ')} ${prev ? `changed from ${formatValue(prev)} ` : ''}to ${formatValue(data)}. Cause: ${data.cause}`;
+                return `CHANGE EVENT: ${charName(ctx, data.char)}'s ${data.field.replace(/_/g, ' ')} ${prev ? `changed from ${formatValue(prev)} ` : ''}to ${formatValue(data)}${data.src === 'you' ? ' (from your message)' : ''}. Cause: ${data.cause}`;
             },
         },
 
@@ -333,24 +348,38 @@ export const rosterModule = {
             },
         },
 
-        // The dice name a character that was asked for without a name; you can always rename.
+        // The dice name a character that was asked for without a name; you can always rename. A character
+        // known only by a description ("the bartender") takes the name the story or your message gives it,
+        // and the description becomes an alias (P-12).
         'character.rename': {
             validate(data, ctx) {
                 const c = ctx.state.roster.characters[data?.char];
                 if (!c) return { ok: false, reason: `There is no character with id ${data?.char}.` };
                 if (typeof data.name !== 'string' || !data.name.trim()) return { ok: false, reason: 'The new name is empty.' };
-                const src = data.src === 'roll' ? 'roll' : 'you';
+                const src = data.src === 'roll' || data.src === 'story' ? data.src : 'you';
                 if (src === 'roll' && !c.placeholder) return { ok: false, reason: `${c.name} already has a name, so the dice keep it.` };
-                return { ok: true, data: { char: data.char, name: data.name.trim(), src } };
+                if (data.given && !c.unnamed) return { ok: false, reason: `${c.name} already has a name, so a name from the story isn't used.` };
+                const name = data.name.trim();
+                const other = Object.values(ctx.state.roster.characters).find(o => o.id !== c.id && [o.name, ...(o.aliases ?? [])].some(n => String(n).trim().toLowerCase() === name.toLowerCase()));
+                if (data.given && other) return { ok: false, reason: `${name} is already ${other.id === undefined ? 'a character' : `${other.name}'s name`} in this chat, so ${c.name} keeps the name ${c.name}.` };
+                return { ok: true, data: { char: data.char, name, src, ...(data.given ? { given: true } : {}) } };
             },
             apply(slice, data) {
                 const c = slice.characters[data.char];
+                if (data.given || c.unnamed) {
+                    const was = c.name;
+                    c.aliases = [...(c.aliases ?? []).filter(a => a.toLowerCase() !== data.name.toLowerCase())];
+                    if (was && !c.aliases.some(a => a.toLowerCase() === was.toLowerCase())) c.aliases.push(was);
+                    delete c.unnamed;
+                }
                 c.name = data.name;
                 delete c.placeholder;
                 return slice;
             },
             describe(data, ctx) {
-                return `${charName(ctx, data.char)} is named ${data.name}${data.src === 'roll' ? ' (rolled)' : ''}.`;
+                const was = charName(ctx, data.char);
+                if (data.given) return `${was} is named ${data.name} (${data.src === 'you' ? 'by you' : 'from the story'}); "${was}" is kept as another name for ${data.name}.`;
+                return `${was} is named ${data.name}${data.src === 'roll' ? ' (rolled)' : ''}.`;
             },
         },
 
@@ -538,33 +567,30 @@ export const rosterModule = {
 
 export const sceneModule = {
     id: 'scene',
-    // The utility call's presence fields built so far (src/core/reserved.js PATCH_FIELDS): extras in v0.5.0.
+    // The utility call's presence fields (src/core/reserved.js PATCH_FIELDS): extras in v0.5.0; present,
+    // positions, intensity, status, whereabouts and names in v0.5.5 (src/core/presence.js). `order`: a status
+    // change applies before the present list, and the present list before the characters a request or an
+    // extra brings in (P-1e).
     turnFields: {
-        extras: { prompt: EXTRAS_PROMPT, read: readExtras },
+        names: { prompt: PRESENCE_PROMPTS.names, read: readNames, order: 5 },
+        status: { prompt: PRESENCE_PROMPTS.status, read: readStatus, order: 10 },
+        whereabouts: { prompt: PRESENCE_PROMPTS.whereabouts, read: readWhereabouts, order: 20 },
+        present: { prompt: PRESENCE_PROMPTS.present, read: readPresent, order: 30, always: true },
+        positions: { prompt: PRESENCE_PROMPTS.positions, read: readPositions, order: 40 },
+        intensity: { prompt: PRESENCE_PROMPTS.intensity, read: readIntensity, order: 40 },
+        extras: { prompt: EXTRAS_PROMPT, read: readExtras, order: 60 },
     },
     version: 1,
     name: 'Scene',
     core: true,
     slice: 'scene',
     reads: ['roster'],
-    initialState: () => ({ present: [], location: null }),
-    changes: {
-        'present.set': {
-            validate(data, ctx) {
-                const ids = Array.isArray(data?.present) ? data.present : null;
-                if (!ids) return { ok: false, reason: 'No list of present characters.' };
-                const known = ids.filter(id => ctx.state.roster.characters[id] || String(id).startsWith('p_'));
-                const notes = ids.length !== known.length ? ['Some unknown characters were left out.'] : [];
-                return { ok: true, data: { present: [...new Set(known)] }, notes };
-            },
-            apply(slice, data) {
-                slice.present = data.present;
-                return slice;
-            },
-            describe(data, ctx) {
-                const names = data.present.map(id => charName(ctx, id));
-                return names.length ? `Present: ${names.join(', ')}.` : 'Nobody is present.';
-            },
-        },
+    // present: who is present besides the player's character; rosterSet: a patch or a hand change has set it;
+    // timeline: the present list after each change, for the character strip of each reply.
+    initialState: () => ({ present: [], location: null, rosterSet: false, positions: {}, intensity: {}, status: {}, whereabouts: {}, timeline: [] }),
+    changes: SCENE_CHANGES,
+    /** [Present] and [Absent] (LF-2, LF-3, P-2). */
+    inject(state, ctx) {
+        return presenceLines(state, ctx);
     },
 };

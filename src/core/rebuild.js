@@ -13,6 +13,7 @@ import { makeRules } from './rules.js';
 import { editionNotes, resolveProfile, resolveSpaceData } from './setting/editions.js';
 import { builtInSetting } from './setting/load.js';
 import { deriveSpaces } from './spaces/resolve.js';
+import { groupMembers, linkMembers, memberCharacter } from './group.js';
 
 /**
  * @param {object} p
@@ -24,9 +25,10 @@ import { deriveSpaces } from './spaces/resolve.js';
  * @param {object|null} p.cast           the chat's cast (loadCast().cast), or null
  * @param {object|null} p.setting        the chat's setting file (loadSetting().setting), or null
  * @param {object|null} p.library        the setting's library spaces ({ id: space }), or null (v0.4.1, SP-14)
+ * @param {object|null} p.group          the group chat: { members: [{ avatar, name }], muted: [avatar] }, or null (P-11)
  * @returns {{ state, log, changeIndex: Map<string, object>, turnInfo: object[] }}
  */
-export function rebuild({ chat, meta, registry, persona = null, pendingRollSet = null, hudFormat = undefined, cast = null, setting = null, library = null, skipReply = null }) {
+export function rebuild({ chat, meta, registry, persona = null, pendingRollSet = null, hudFormat = undefined, cast = null, setting = null, library = null, skipReply = null, group = null }) {
     const header = getHeader(meta);
     const state = registry.initialState();
     const world = setting ?? builtInSetting();
@@ -45,6 +47,16 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
         state.roster.characters[character.id] = character;
         for (const n of notes) log.push({ kind: 'persona', level: n.level, at: -1, text: n.text });
     }
+    // A group chat's member cards (P-11): each member is a character, built fresh like the player's
+    // character; one whose card a hand-written profile names by its card key is that character instead
+    // (linked after the chat's changes, below).
+    const members = groupMembers(group);
+    for (const m of members) {
+        if (!state.roster.characters[m.id]) state.roster.characters[m.id] = memberCharacter(m);
+    }
+    // Known as a group chat while the changes apply (the roster is in use from the start, P-11); the
+    // members are linked to their profiles once those changes have made them.
+    if (group) state.group = { members: members.map(m => ({ ...m, linked: false })) };
 
     // Pass 1: find tagged replies (for basis checks) and collect every change in chat order.
     const tags = new Map();
@@ -188,6 +200,8 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
         } catch (e) {
             v = { ok: false, reason: `Check failed: ${e.message}` };
         }
+        // A change type may skip a change that has nothing to do in this chat, with no log line ({ skip: true }).
+        if (v?.skip) continue;
         if (!v?.ok) {
             log.push({ ...base, status: 'rejected', level: 'warn', highlight: Boolean(ct.highlight), text: describeSafe(registry, c, state, rules, q, world), reason: v?.reason ?? 'Rejected.' });
             continue;
@@ -206,6 +220,7 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
     }
 
     applyEditions(state, setting, log);
+    if (group) state.group = linkMembers(state, members, log);
 
     // HUD: each reply's stored reading (the values as read when it arrived or was edited). A reply
     // with no reading yet, or whose HUD line changed, is read now with the current format; the
@@ -213,11 +228,20 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
     // each swipe carries its own reading.
     const replies = [];
     const hudReadings = new Map();
+    // In a group chat, the first reply after a message from the player that has a HUD sets the time and the
+    // Location; the other members' replies to that message are not read for them (P-11).
+    let hudTaken = false;
     chat.forEach((msg, i) => {
+        if (isUserMessage(msg)) { hudTaken = false; return; }
         // A reply being rewritten by a swipe is not part of the state its new version is written from.
         if (!isReply(msg) || i === skipReply) return;
         const reading = hudReadingFor(msg, hudFormat);
         hudReadings.set(i, reading);
+        if (group && hudTaken) {
+            if (reading?.found) log.push({ kind: 'hud', level: 'info', at: i, text: `Reply #${i}'s HUD was not read: in a group chat, only the first reply with a HUD after your message sets the time and place.` });
+            return;
+        }
+        if (reading?.found) hudTaken = true;
         replies.push({ index: i, reading });
     });
     const hud = deriveHud(replies, hudFormat);

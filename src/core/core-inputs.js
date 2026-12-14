@@ -70,7 +70,7 @@ export function derivedCharacterFields(fields, setting) {
  *   shaped the same way ({ fields, profile }, with bodyPlan and features folded into fields).
  * @returns {{ inputs: Object<string, { value: any, how: 'given'|'derived'|'default', note: string }> }}
  */
-export function characterCoreInputs(c, { setting = null } = {}) {
+export function characterCoreInputs(c, { setting = null, status = null } = {}) {
     const der = derivedCharacterFields(c?.fields ?? {}, setting);
     const fields = der.fields;
     const profile = c?.profile ?? {};
@@ -103,14 +103,16 @@ export function characterCoreInputs(c, { setting = null } = {}) {
     const outfitRaw = fieldValue(fields, 'outfit')?.value;
     const outfit = outfitRaw ? parseOutfit(outfitRaw) : [];
     put('outfit items', outfit, outfit.length ? 'given' : 'default', outfit.length ? (outfit.some(o => !o.areas.length) ? 'some items name no body areas, so visibility can\'t use them' : '') : 'none');
-    const mv = { words: profile.movement ?? [], modes: profile.movementModes ?? [], mode: profile.movementMode ?? null, travel: profile.travel ?? null };
+    const mv = { words: profile.movement ?? [], modes: profile.movementModes ?? [], mode: c?.movementMode?.value ?? profile.movementMode ?? null, travel: profile.travel ?? null };
     const anyMv = mv.words.length || mv.modes.length || mv.mode || mv.travel;
     put('movement override', mv, anyMv ? 'given' : 'default', anyMv ? '' : 'none: movement follows weight');
     const em = Object.entries(profile.emitters ?? {}).map(([type, e]) => ({ type, ...e }));
     put('emitters', em, em.length ? 'given' : 'default', em.length ? '' : 'none');
     const cond = Object.entries(profile.conditions ?? {}).map(([id, x]) => ({ id, ...x }));
     put('conditions', cond, cond.length ? 'given' : 'default', cond.length ? '' : 'none: the setting\'s rates apply when a condition starts');
-    put('status', profile.status ?? 'active', profile.status ? 'given' : 'default', profile.status ? '' : 'active');
+    // The status now (P-5): reported by the story or set by hand, else the profile's, else active.
+    if (status && status.src !== 'default' && status.src !== 'authored') put('status', status.word, 'given', status.src === 'you' ? 'set by you' : 'from the story');
+    else put('status', profile.status ?? 'active', profile.status ? 'given' : 'default', profile.status ? '' : 'active');
     if (c?.madeFrom === 'persona') put('tier', null, 'default', 'the player\'s character has no tier');
     else if (profile.tier) put('tier', profile.tier, 'given');
     else {

@@ -6,10 +6,12 @@ message that caused it, so swipes, edits, deletes and branches keep it right aut
 Before the narrator writes, it adds a few short factual lines to the prompt, under a hard token
 cap.
 
-**Version 0.5.4.** Since 0.5.0, an optional second model, picked from your Connection Profiles (the
+**Version 0.5.5.** Since 0.5.0, an optional second model, picked from your Connection Profiles (the
 utility call), reads each message you send before the narrator writes, so you can ask for characters
 in plain English; 0.5.1 to 0.5.4 make its instructions clearer, turn its thinking off, show it
-only the setting words you actually use, and let a setting file mark places built for their owner. A setting can use any mix of three files, or none:
+only the setting words you actually use, and let a setting file mark places built for their owner.
+0.5.5 tracks who is where: who is in the scene, each character's status and whereabouts, changes the
+story makes to characters, names the story gives to unnamed people, and SillyTavern group chats. A setting can use any mix of three files, or none:
 
 - **Dice cast** (character generator): species, body plans, traits, word lists, variants and what
   you can ask for. It holds no characters; characters are what rolling it makes, kept per chat.
@@ -31,8 +33,17 @@ What you get:
   times out, the narrator writes as normal and the log says why. The call sends its own max tokens,
   temperature and reasoning effort (none, so the model answers without thinking first), over the
   profile's preset. **Run prompt evals** checks how
-  well your utility model reads 12 stored test messages. With no utility profile, everything else
+  well your utility model reads 19 stored test messages. With no utility profile, everything else
   works and you ask for characters in the panel.
+- **Who is where** (new in 0.5.5). The utility call also reports who is in the scene, how each of
+  them feels, each character's status (active, away, missing, captured, dead) and whereabouts, changes
+  to characters (a new outfit, a transformation), how a character is moving, and the name the story
+  gives someone known only as "the bartender". The narrator gets a `[Present]` line naming everyone in
+  the scene, and an `[Absent]` line for a character you mention who is not there. A dead character
+  stays dead unless you change it in the panel. Each character in the panel can be marked present or
+  not, and given a status and whereabouts by hand. Group chats work: each member card is a character,
+  muted members are not in the scene, and only the first reply with a HUD after your message sets the
+  time and place.
 
 - **Files and features.** The panel lists which files the chat has and, for each feature,
   whether it works or which file it still needs.
@@ -58,7 +69,8 @@ What you get:
 - **A HUD bar at the top of each reply**, drawn from the HUD line: date and time, location, a
   weather icon with the weather and temperature, and the season. The sun icon becomes a moon at
   night.
-- **A character strip** under the bar: a chip for each known character named in that reply.
+- **A character strip** under the bar: a chip for each character in the scene for that reply (once
+  Story Engine tracks who is present), or else for each known character named in it.
   Hover or tap a chip to see their details.
 - **Dialogue hover.** The narrator tags emotionally significant lines with who is speaking, what
   they are thinking and what they are feeling. The tag is hidden; hover or tap the line to see

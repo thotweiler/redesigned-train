@@ -29,11 +29,11 @@ function specificsItems(prefix, specifics) {
 }
 
 /**
- * The scored items of a patch (built fields of v0.5.0). Items of one request are keyed by its character kind
+ * The scored items of a patch (the built fields). Items of one request are keyed by its character kind
  * or encounter group kind and its place among requests of that kind, so two requests can be told apart.
  * @returns {string[]}
  */
-export function items(patch, { ownerBuilt = [] } = {}) {
+export function items(patch, { ownerBuilt = [], playerId = null } = {}) {
     const out = [];
     if (!isObj(patch)) return out;
     const seen = new Map();
@@ -63,6 +63,7 @@ export function items(patch, { ownerBuilt = [] } = {}) {
         const p = `extra ${norm(x.name)}`;
         out.push(p);
         if (x.present === true) out.push(`${p} present`);
+        if (x.unnamed === true) out.push(`${p} unnamed`);
     }
     if (isObj(patch.space)) {
         const s = patch.space;
@@ -75,17 +76,39 @@ export function items(patch, { ownerBuilt = [] } = {}) {
         }
     }
     if (patch.region !== undefined && patch.region !== null) out.push(`region=${norm(patch.region)}`);
+    // v0.5.5: who is where and what changed. The player's character in "present" is not scored: code puts
+    // it there whatever the call says (P-1a). Free text (a cause, a whereabouts place) is not scored.
+    const list = (v) => (Array.isArray(v) ? v.filter(isObj) : []);
+    const origin = (p, x) => (x.origin !== undefined ? [`${p} origin=${norm(x.origin)}`] : []);
+    for (const id of Array.isArray(patch.present) ? patch.present : []) if (norm(id) !== norm(playerId)) out.push(`present ${norm(id)}`);
+    for (const x of list(patch.positions)) out.push(`position ${norm(x.id)}=${norm(x.zone)}`);
+    for (const x of list(patch.intensity)) out.push(`intensity ${norm(x.id)}=${norm(x.intensity)}`);
+    for (const x of list(patch.status)) out.push(`status ${norm(x.characterId)}=${norm(x.status)}`, ...origin(`status ${norm(x.characterId)}`, x));
+    for (const x of list(patch.whereabouts)) out.push(`whereabouts ${norm(x.characterId)}`, ...origin(`whereabouts ${norm(x.characterId)}`, x));
+    for (const x of list(patch.updates)) {
+        const p = `update ${norm(x.characterId)} ${norm(x.trait)}`;
+        out.push(`${p}=${value(x.value)}`, ...origin(p, x));
+    }
+    for (const x of list(patch.changeEvents)) {
+        const p = `change event ${norm(x.characterId)} ${norm(x.trait)}`;
+        out.push(`${p}=${value(x.value)}`, ...origin(p, x));
+    }
+    for (const x of list(patch.movementMode)) out.push(`movement mode ${norm(x.characterId)}=${norm(x.mode)}`);
+    for (const x of list(patch.names)) out.push(`name ${norm(x.characterId)}=${norm(x.name)}`, ...origin(`name ${norm(x.characterId)}`, x));
     return out;
 }
 
+/** A stated trait value as scored: lowercase, without a leading "a", "an" or "the". */
+const value = (v) => norm(v).replace(/^(?:a|an|the) /, '');
+
 /**
  * Score one reply against the expected patch (U-17b). `ownerBuilt`: the eval setting's space kinds built for
- * their owner (SP-7c).
+ * their owner (SP-7c); `playerId`: the player's character's id, left out of "present" (P-1a).
  * @returns {{ score, pass, matched: string[], missed: string[], extra: string[] }}
  */
-export function scorePatch(expected, reported, { ownerBuilt = [] } = {}) {
-    const want = items(expected, { ownerBuilt });
-    const got = items(reported, { ownerBuilt });
+export function scorePatch(expected, reported, { ownerBuilt = [], playerId = null } = {}) {
+    const want = items(expected, { ownerBuilt, playerId });
+    const got = items(reported, { ownerBuilt, playerId });
     const left = [...got];
     const matched = [];
     const missed = [];
@@ -104,13 +127,13 @@ export function scorePatch(expected, reported, { ownerBuilt = [] } = {}) {
 }
 
 /** Score a raw reply text: unreadable output scores 0 (U-5a). */
-export function scoreReply(expected, text, { ownerBuilt = [] } = {}) {
+export function scoreReply(expected, text, { ownerBuilt = [], playerId = null } = {}) {
     const parsed = readPatchText(text);
     if (!parsed.ok) {
-        const want = items(expected, { ownerBuilt });
+        const want = items(expected, { ownerBuilt, playerId });
         return { score: 0, pass: false, matched: [], missed: want, extra: [], unreadable: parsed.why };
     }
-    return scorePatch(expected, parsed.patch, { ownerBuilt });
+    return scorePatch(expected, parsed.patch, { ownerBuilt, playerId });
 }
 
 const pct = (x) => `${Math.round(x * 100)}%`;

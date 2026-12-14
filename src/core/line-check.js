@@ -50,7 +50,7 @@ export async function checkInjection(text, { names = [], countTokens }) {
             seen.set(key, value.toLowerCase());
         }
         const p = parsed.format === 'LF-1' ? 0 : parsed.pairs.length - (parsed.format === 'LF-4' ? 1 : 0);
-        const limit = worstCaseTokens(parsed.format, { p });
+        const limit = worstCaseTokens(parsed.format, { p, n: parsed.n ?? 0 });
         const n = await countTokens(line);
         if (n > limit) problems.push(`"${line}" is ${n} tokens; its worst case is ${limit} (${parsed.format}).`);
     }

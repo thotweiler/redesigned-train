@@ -699,7 +699,13 @@ export function createPanel(engine, display = null) {
         ] : []));
 
         // characters
-        charBox.replaceChildren(...(chars.length ? chars.map(c => characterRow(c)) : [el('div', { class: 'se-dim', text: 'Nobody yet.' })]));
+        const presence = engine.presenceNow();
+        const presenceOf = new Map(presence.others.map(o => [o.id, o]));
+        charBox.replaceChildren(
+            el('div', { class: 'se-dim se-presence', text: presence.inUse
+                ? `Who is here${presence.place ? ` (${presence.place})` : ''}: ${presence.roster.map(id => chars.find(c => c.id === id)?.name ?? id).join(', ')}.`
+                : 'Who is here: not tracked yet in this chat (the utility call or "mark present" below starts it).' }),
+            ...(chars.length ? chars.map(c => characterRow(c, presenceOf.get(c.id), presence.statuses)) : [el('div', { class: 'se-dim', text: 'Nobody yet.' })]));
 
         // character picker (keep selection)
         const keep = charSelect.value;
@@ -754,9 +760,44 @@ export function createPanel(engine, display = null) {
             : 'Saved for this chat: nothing extra (default rules).';
     }
 
+    /** Where a character is and how they are, for the panel (P-1d, P-3, P-5): one line, plain words. */
+    function presenceLine(p) {
+        if (!p) return null;
+        const bits = [];
+        if (p.tier !== 'extra') bits.push(`status: ${p.status}${p.cause ? ` (${p.cause})` : ''}`);
+        if (!p.present && p.tier !== 'extra') bits.push(`whereabouts: ${p.whereabouts ?? 'unknown'}${p.whereaboutsHow === 'schedule' ? ' (from the schedule)' : p.whereaboutsHow === 'reported' ? ' (reported)' : ''}`);
+        if (p.position) bits.push(`position: ${p.position}`);
+        if (p.intensity) bits.push(`feeling: ${p.intensity}`);
+        if (p.member) bits.push('group chat member');
+        return bits.length ? el('div', { class: 'se-dim se-where', text: bits.join(' · ') }) : null;
+    }
+
+    /** Hand changes for who is where (P-1d, P-3, P-5; test harness controls only). */
+    function presenceControls(c, p, statuses) {
+        if (!p) return [];
+        const out = [el('span', { class: 'se-link', text: p.present ? 'mark not present' : 'mark present', onclick: async () => {
+            const res = await engine.setPresent(c.id, !p.present);
+            if (!res.ok) toast('warning', res.reason);
+        } })];
+        if (p.tier === 'extra') return out;
+        const statusPick = el('select', { class: 'text_pole se-status-pick' }, ...statuses.map(w => el('option', { value: w, text: w })));
+        statusPick.value = p.status;
+        const cause = el('input', { class: 'text_pole se-status-cause', placeholder: 'why (optional, one sentence)' });
+        out.push(el('span', { class: 'se-inline' }, 'status ', statusPick, cause, el('span', { class: 'se-link', text: ' set', onclick: async () => {
+            const res = await engine.setStatus(c.id, statusPick.value, cause.value);
+            if (!res.ok) toast('warning', res.reason);
+        } })));
+        const where = el('input', { class: 'text_pole se-where-input', placeholder: 'whereabouts (empty clears)' });
+        out.push(el('span', { class: 'se-inline' }, where, el('span', { class: 'se-link', text: ' set whereabouts', onclick: async () => {
+            const res = await engine.setWhereabouts(c.id, where.value);
+            if (!res.ok) toast('warning', res.reason);
+        } })));
+        return out;
+    }
+
     /** One character: traits, worked-out body sizes, and what you can do with them. */
-    function characterRow(c) {
-        const actions = [];
+    function characterRow(c, p = null, statuses = []) {
+        const actions = [...presenceControls(c, p, statuses)];
         if (c.can.promote) {
             actions.push(el('span', { class: 'se-link', text: 'promote', onclick: async () => {
                 const res = await engine.queueRequest({ promote: c.id, kind: askKind.value || undefined });
@@ -783,6 +824,7 @@ export function createPanel(engine, display = null) {
             el('div', { class: 'se-dim se-core', text: c.core }),
             c.profileRemoved ? el('div', { class: 'se-dim', text: `Profile removed in ${c.profileRemoved.edition ? `edition ${c.profileRemoved.edition} of ` : ''}${c.profileRemoved.file}: stays in this chat, no longer updated by that file.` }) : null,
             c.ownRules ? el('div', { class: 'se-dim', text: `Own rules: ${c.ownRules}` }) : null,
+            presenceLine(p),
             actions.length ? el('div', { class: 'se-char-actions' }, ...actions.flatMap((a, i) => (i ? [' · ', a] : [a]))) : null);
     }
 

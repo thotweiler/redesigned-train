@@ -20,6 +20,13 @@ export function installDisplay(engine) {
         getSettings: () => getSettings().display,
         getCharacters: otherCharacters,
         getReading: (id) => engine.hudReadingOf(id),
+        // From Phase 3 the strip follows the roster (C-R12); with the roster not in use, it shows who the reply names.
+        getRoster: (id) => {
+            const ids = engine.rosterAt(id);
+            if (!Array.isArray(ids)) return null;
+            const chars = engine.stateNow()?.state?.roster?.characters ?? {};
+            return ids.map(x => chars[x]).filter(c => c && c.madeFrom !== 'persona');
+        },
     });
 
     const mf = ctx().messageFormatter;

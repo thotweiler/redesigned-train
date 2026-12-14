@@ -7,7 +7,7 @@
 // 3. assemble: sort (I-9a), add each line that fits under the cap with the block's first line, skip the
 //    rest (I-8), and count the tokens per module (C-R11).
 
-import { CODE_SLOTS, FACT_BLOCK_HEADER, LINE_FORMATS, SLOT_KINDS, SLOT_LIMITS, cleanValue, clockTime, renderLine } from './lines.js';
+import { CODE_SLOTS, FACT_BLOCK_HEADER, LINE_FORMATS, SLOT_KINDS, SLOT_LIMITS, cleanValue, clockTime, renderLine, worstCaseTokens } from './lines.js';
 
 export const CORE_PRIORITY = { hud: LINE_FORMATS['LF-1'].priority };
 
@@ -69,7 +69,7 @@ export function collectLines({ state, registry, enabledIds, log = [], ctx = {} }
         if (!mod.core && !enabledIds.has(mod.id)) continue;
         let out = [];
         try {
-            out = mod.inject(state, { ...ctx, registry }) ?? [];
+            out = mod.inject(state, { ...ctx, registry, log }) ?? [];
         } catch (e) {
             log.push({ kind: 'inject', level: 'error', at: null, text: `${mod.name ?? mod.id} failed to produce its prompt lines: ${e.message}` });
             continue;
@@ -86,7 +86,7 @@ export function collectLines({ state, registry, enabledIds, log = [], ctx = {} }
     return lines;
 }
 
-const subjectOf = (line) => (line.format === 'LF-1' ? 'the in-world time' : line.slots.name);
+const subjectOf = (line) => (line.format === 'LF-1' ? 'the in-world time' : line.format === 'LF-2' ? line.slots.space : line.slots.name);
 
 /**
  * Clean, check and render every line. Returns the rendered lines and what was refused, with reasons.
@@ -102,12 +102,29 @@ export async function prepareLines(lines, countTokens) {
         let ok = true;
         for (const [k, v] of Object.entries(line.slots)) {
             if (k === 'pairs') continue;
+            if (Array.isArray(v)) {
+                // A list of names (LF-2): each name is checked on its own; a name that fails is left out of the
+                // list. A name may not hold a comma, which separates the names.
+                const list = [];
+                for (const one of v) {
+                    const text = cleanValue(one);
+                    const bad = bannedWord(text);
+                    if (!text) continue;
+                    if (text.includes(',')) { refuse(line, `the name "${text}" holds a comma`, text); continue; }
+                    if (bad) { refuse(line, `the name "${text}" holds "${bad}"`, text); continue; }
+                    if (await countTokens(text) > SLOT_LIMITS[kinds[k] ?? 'name']) { refuse(line, `the name "${text}" is longer than ${SLOT_LIMITS[kinds[k] ?? 'name']} tokens`, text); continue; }
+                    list.push(text);
+                }
+                if (!list.length) { refuse(line, `its ${k} list is empty`); ok = false; break; }
+                slots[k] = list;
+                continue;
+            }
             const text = CODE_SLOTS[line.format]?.includes(k) ? String(v).trim() : cleanValue(v);
             if (!text) { refuse(line, `its ${k} is empty`); ok = false; break; }
             const bad = bannedWord(text);
-            if (bad) { refuse(line, `its ${k} "${text}" holds "${bad}" (I-12b)`); ok = false; break; }
+            if (bad) { refuse(line, `its ${k} "${text}" holds "${bad}"`); ok = false; break; }
             const limit = SLOT_LIMITS[kinds[k] ?? 'value'];
-            if (await countTokens(text) > limit) { refuse(line, `its ${k} "${text}" is longer than ${limit} tokens (I-13)`); ok = false; break; }
+            if (await countTokens(text) > limit) { refuse(line, `its ${k} "${text}" is longer than ${limit} tokens`); ok = false; break; }
             slots[k] = text;
         }
         if (!ok) continue;
@@ -118,9 +135,9 @@ export async function prepareLines(lines, countTokens) {
                 const value = cleanValue(v);
                 if (!label || !value) continue;
                 const bad = bannedWord(label) ?? bannedWord(value, { pronounsAllowed: label.toLowerCase() === PRONOUNS_LABEL });
-                if (bad) { refuse(line, `"${label}: ${value}" holds "${bad}" (I-12b)`, label); continue; }
-                if (await countTokens(label) > SLOT_LIMITS.label) { refuse(line, `the label "${label}" is longer than ${SLOT_LIMITS.label} tokens (I-13)`, label); continue; }
-                if (await countTokens(value) > SLOT_LIMITS.value) { refuse(line, `"${label}: ${value}" is longer than ${SLOT_LIMITS.value} tokens (I-13)`, label); continue; }
+                if (bad) { refuse(line, `"${label}: ${value}" holds "${bad}"`, label); continue; }
+                if (await countTokens(label) > SLOT_LIMITS.label) { refuse(line, `the label "${label}" is longer than ${SLOT_LIMITS.label} tokens`, label); continue; }
+                if (await countTokens(value) > SLOT_LIMITS.value) { refuse(line, `"${label}: ${value}" is longer than ${SLOT_LIMITS.value} tokens`, label); continue; }
                 slots.pairs.push([label, value]);
             }
         }
@@ -136,19 +153,23 @@ export async function prepareLines(lines, countTokens) {
             const pairs = [];
             if (line.format === 'LF-4') {
                 const key = `${subject}|character kind`;
-                if (seen.has(key) && seen.get(key) !== line.slots.kind.toLowerCase()) { refuse(line, `${subjectOf(line)} already has another character kind in a line kept first (I-6)`); continue; }
+                if (seen.has(key) && seen.get(key) !== line.slots.kind.toLowerCase()) { refuse(line, `${subjectOf(line)} already has another character kind in a line kept first`); continue; }
                 seen.set(key, line.slots.kind.toLowerCase());
             }
             for (const [l, v] of line.slots.pairs) {
                 const key = `${subject}|${l.toLowerCase()}`;
-                if (seen.has(key) && seen.get(key) !== v.toLowerCase()) { refuse(line, `${subjectOf(line)}'s ${l} has another value in a line kept first (I-6)`, l); continue; }
+                if (seen.has(key) && seen.get(key) !== v.toLowerCase()) { refuse(line, `${subjectOf(line)}'s ${l} has another value in a line kept first`, l); continue; }
                 seen.set(key, v.toLowerCase());
                 pairs.push([l, v]);
             }
             if (!pairs.length) { refuse(line, 'nothing was left to say'); continue; }
             line.slots.pairs = pairs;
         }
-        kept.push({ ...line, text: renderLine(line) });
+        const text = renderLine(line);
+        // I-7: every line is within its line format's worst-case tokens (7.3).
+        const limit = worstCaseTokens(line.format, { p: line.slots.pairs?.length ?? 0, n: line.slots.names?.length ?? 0 });
+        if (await countTokens(text) > limit) { refuse(line, `the line is longer than its ${limit}-token worst case`); continue; }
+        kept.push({ ...line, text });
     }
     kept.sort((a, b) => a.order - b.order);
     return { lines: kept, refused };

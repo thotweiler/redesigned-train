@@ -116,7 +116,7 @@ export const diceModule = {
 /**
  * New characters for one checked request (a panel queue item or a request from the utility call),
  * created on the player's message, and the roll request that rolls them for the reply.
- * @param {{ kind, count, group, shared, fromYou, specifics, bounds, profile?, how? }} item
+ * @param {{ kind, count, group, shared, fromYou, specifics, bounds, profile?, how?, present? }} item
  */
 export function newCharacters(item, ctx) {
     const cast = ctx.cast;
@@ -156,7 +156,10 @@ export function newCharacters(item, ctx) {
     // A group that is yours (roommates) takes your dorm and room, unless the request names one of
     // them: roommates in another dorm are someone else's.
     const fromYou = (item.fromYou ?? []).some(t => item.specifics?.[t] !== undefined) ? [] : (item.fromYou ?? []);
-    return { changes: created, request: { type: 'roll', data: { chars: ids, kind: item.kind, bounds: item.bounds ?? {}, shared: item.shared ?? [], fromYou } } };
+    // P-1e: the characters a request rolls are present for the reply that introduces them, unless the
+    // request says they are not in the scene ("present": false).
+    const changes = item.present === false ? created : [...created, { module: 'scene', type: 'present.join', origin: 'request', data: { ids: [...ids] } }];
+    return { changes, request: { type: 'roll', data: { chars: ids, kind: item.kind, bounds: item.bounds ?? {}, shared: item.shared ?? [], fromYou } } };
 }
 
 /** A promotion: the extra becomes a rolled character; your specifics win, the rest is rolled. */

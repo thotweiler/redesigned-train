@@ -17,6 +17,9 @@ export const ENGINE_API = Object.freeze({
     // Phase 3 (v0.5.0): the utility call. queuePatch makes every change the call can make from
     // plain values, with no utility model (U-19).
     'utility call': ['utilityStatus', 'utilityProfiles', 'setUtilityProfile', 'utilitySettings', 'setUtilitySettings', 'stopUtility', 'queuePatch', 'evalList', 'runEvals'],
+    // Phase 3 (v0.5.5): who is where. Roster corrections, status and whereabouts by hand (P-1b, P-1d,
+    // P-3, P-5, U-19), and the roster per reply for the character strip.
+    'who is where': ['presenceNow', 'setPresent', 'setRoster', 'setStatus', 'setWhereabouts', 'rosterAt'],
 });
 
 /** Every API method name. */
@@ -57,4 +60,5 @@ export const NON_FILE_ACTIONS = Object.freeze([
     'spaceNow', 'describeSpace', 'spaceKindList', 'sizeClassList', 'ownerChoices', 'pickSpaceKind', 'improvisedSpaces', 'librarySpaces',
     'clock',
     'utilityStatus', 'utilityProfiles', 'setUtilityProfile', 'utilitySettings', 'setUtilitySettings', 'stopUtility', 'queuePatch', 'evalList', 'runEvals',
+    'presenceNow', 'setPresent', 'setRoster', 'setStatus', 'setWhereabouts', 'rosterAt',
 ]);

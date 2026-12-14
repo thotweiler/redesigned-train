@@ -79,12 +79,14 @@ export function deriveSpaces({ chat, replies, setting, library, slice, character
     const log = [];
     const picks = slice?.picks ?? {};
     const reports = slice?.reports ?? {};
-    // The reply that answers each message from the player: the first reply after it (SP-3b).
+    // The reply that answers each message from the player: the first reply after it (SP-3b); in a group chat,
+    // the first member reply with a HUD (P-11: only that one is in `replies`).
+    const read = new Set(replies.filter(r => r.reading?.found).map(r => r.index));
     const answers = new Map();
     let lastUser = -1;
     chat.forEach((m, i) => {
         if (m?.is_user) lastUser = i;
-        else if (lastUser !== -1 && !answers.has(lastUser) && m && !m.extra?.isSmallSys) answers.set(lastUser, i);
+        else if (lastUser !== -1 && !answers.has(lastUser) && m && !m.extra?.isSmallSys && read.has(i)) answers.set(lastUser, i);
     });
     const reportFor = new Map();
     for (const [u, r] of Object.entries(reports)) {
@@ -120,8 +122,9 @@ export function deriveSpaces({ chat, replies, setting, library, slice, character
         }
         const where = locateOnce(location);
         const rep = reportFor.get(at) ?? null;
-        const said = rep?.space ? (rep.space.libraryId ? rep.space.name ?? rep.space.libraryId : `${rep.space.name} (${kindName(rep.space.spaceKind)})`) : null;
-        const disagree = (what) => log.push({ kind: 'space', level: 'warn', at, text: `The utility call said your message goes to ${said}, but reply #${at}'s Location "${location}" names ${what}. The HUD wins (SP-3b).` });
+        const said = rep?.space ? (rep.space.libraryId ? `${rep.space.name ?? rep.space.libraryId} (a library space)` : `a new place, "${rep.space.name}" (${String(kindName(rep.space.spaceKind)).toLowerCase()})`) : null;
+        // SP-3b, in plain words: the HUD wins, and the log says which place was kept and what the call guessed.
+        const disagree = (what) => log.push({ kind: 'space', level: 'info', at, text: `Reply #${at}'s HUD names ${what}, so Story Engine kept that place. The utility model had guessed ${said}.` });
         const repRegion = rep?.region && setting?.regions?.[rep.region] ? rep.region : null;
         let entry;
         if (where.space?.type === 'library') {
@@ -130,27 +133,27 @@ export function deriveSpaces({ chat, replies, setting, library, slice, character
             if (where.region && where.region !== region) {
                 log.push({ kind: 'space', level: 'warn', at, text: `Reply #${at}'s Location "${location}" names ${regionName(where.region)}, but ${sp.name} is in ${regionName(region)}; the space's own region counts.` });
             }
-            if (rep?.space && rep.space.libraryId !== sp.id) disagree(`the library space ${sp.name}`);
+            if (rep?.space && rep.space.libraryId !== sp.id) disagree(sp.name);
             entry = { status: 'space', ref: { type: 'library', id: sp.id }, region, regionHow: 'space', how: `"${location}" names the library space ${sp.name}.` };
         } else if (where.space?.type === 'improvised') {
             const imp = improvised.get(where.space.key);
             if (where.region && where.region !== imp.region) {
                 log.push({ kind: 'space', level: 'warn', at, text: `Reply #${at}'s Location "${location}" names ${regionName(where.region)}, but ${imp.name} is in ${regionName(imp.region)}; the space's own region counts.` });
             }
-            if (rep?.space && (rep.space.libraryId || reportKey(rep.space.name, index) !== imp.key)) disagree(`${imp.name}, a place this chat already improvised`);
+            if (rep?.space && (rep.space.libraryId || reportKey(rep.space.name, index) !== imp.key)) disagree(`${imp.name}, a place this chat has already been`);
             entry = { status: imp.status === 'built' ? 'space' : imp.status, ref: { type: 'improvised', key: imp.key }, region: imp.region, regionHow: 'space', how: `"${location}" is ${imp.name}, improvised at reply #${imp.firstAt}; same numbers.` };
         } else {
             // A new place: its region (the HUD's, then the utility call's, then the previous space's), then
             // its space kind (your pick wins, then the utility call when it names this place, then the
             // Location's words, SP-4).
             if (where.region && repRegion && repRegion !== where.region) {
-                log.push({ kind: 'space', level: 'warn', at, text: `The utility call said your message goes to ${regionName(repRegion)}, but reply #${at}'s Location "${location}" names ${regionName(where.region)}. The HUD wins (SP-3b).` });
+                log.push({ kind: 'space', level: 'info', at, text: `Reply #${at}'s HUD names the region ${regionName(where.region)}, so Story Engine kept that region. The utility model had guessed ${regionName(repRegion)}.` });
             }
             const region = where.region ?? repRegion ?? prevRegion ?? setting?.defaultRegion ?? null;
             const regionHow = where.region ? 'named' : repRegion ? 'reported' : (prevRegion ? 'previous' : 'default');
             const pick = picks[where.key] ?? null;
             const fromCall = rep?.space?.spaceKind && !where.regionOnly && reportKey(rep.space.name, index) === where.key ? rep.space : null;
-            if (rep?.space && !fromCall) disagree(`another place, "${where.name || location}"`);
+            if (rep?.space && !fromCall) disagree(`"${where.name || location}"`);
             const spaceKind = pick?.spaceKind ?? fromCall?.spaceKind ?? where.kind;
             if (!spaceKind) {
                 entry = { status: 'waiting', ref: null, key: where.key, name: where.name, region, regionHow, how: `"${location}" matches no library space, no place this chat has been, and no space kind's match words. Pick a space kind for it in the panel.` };

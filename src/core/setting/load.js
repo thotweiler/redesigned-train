@@ -935,7 +935,7 @@ function readRelationships(raw, s, add) {
                     else e.gate = d;
                 }
             }
-            if (e.stage.split(/\s+/).length > 4) add('warn', w, `The stage label "${e.stage}" is long; a label the narrator reads should be at most 4 tokens (I-13).`);
+            if (e.stage.split(/\s+/).length > 4) add('warn', w, `The stage label "${e.stage}" is long; a label the narrator reads should be at most 4 tokens.`);
             l.stages.push(e);
         });
         for (let i = 2; i < l.stages.length; i++) {
@@ -954,7 +954,7 @@ function readConditions(raw, s, add) {
         const levels = words(def.levels);
         if (levels.length < 2 || levels.length !== (def.levels?.length ?? 0)) add('error', where, '"levels" is the list of level labels from 0 up, at least two, like ["fine", "chilled", "cold", "freezing"].');
         else c.levels = levels;
-        for (const l of c.levels) if (l.split(/\s+/).length > 4) add('warn', where, `The level label "${l}" is long; a label the narrator reads should be at most 4 tokens (I-13).`);
+        for (const l of c.levels) if (l.split(/\s+/).length > 4) add('warn', where, `The level label "${l}" is long; a label the narrator reads should be at most 4 tokens.`);
         if (!Number.isInteger(def.threshold) || def.threshold < 1 || (c.levels.length && def.threshold > c.levels.length - 1)) add('error', where, `"threshold" is the level (1 to ${Math.max(1, c.levels.length - 1)}) from which the narrator is told.`);
         else c.threshold = def.threshold;
         if (def.playerControlled !== undefined && typeof def.playerControlled !== 'boolean') add('error', where, '"playerControlled" is true or false.');

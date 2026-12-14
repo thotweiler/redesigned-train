@@ -3,7 +3,7 @@
 
 import { defaultRng } from '../core/util.js';
 
-export const EXTENSION_VERSION = '0.5.4';
+export const EXTENSION_VERSION = '0.5.5';
 export const SETTINGS_KEY = 'story_engine';
 export const PROMPT_KEY = 'story_engine';
 
@@ -191,6 +191,19 @@ export function createHost({ getPersonaKey, stVersion }) {
                 key: getPersonaKey() ?? c.name1 ?? 'default',
                 name: c.name1 ?? 'You',
                 description: c.powerUserSettings?.persona_description ?? '',
+            };
+        },
+        // P-11: the open group chat's member cards and which are muted, or null in a one-card chat. A group
+        // lists its members by avatar file and its muted ones in disabled_members (docs/sillytavern-notes.md §20).
+        getGroup: () => {
+            const c = ctx();
+            if (!c.groupId) return null;
+            const g = (c.groups ?? []).find(x => String(x.id) === String(c.groupId));
+            if (!g) return null;
+            const byAvatar = new Map((c.characters ?? []).map(ch => [ch.avatar, ch]));
+            return {
+                members: (g.members ?? []).map(avatar => ({ avatar, name: byAvatar.get(avatar)?.name ?? avatar })),
+                muted: [...(g.disabled_members ?? [])],
             };
         },
         saveChat: async () => { await ctx().saveChat(); },
