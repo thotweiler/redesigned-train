@@ -6,9 +6,9 @@ message that caused it, so swipes, edits, deletes and branches keep it right aut
 Before the narrator writes, it adds a few short factual lines to the prompt, under a hard token
 cap.
 
-**Version 0.5.1.** Since 0.5.0, an optional second model, picked from your Connection Profiles (the
+**Version 0.5.2.** Since 0.5.0, an optional second model, picked from your Connection Profiles (the
 utility call), reads each message you send before the narrator writes, so you can ask for characters
-in plain English; 0.5.1 makes its instructions clearer. A setting can use any mix of three files, or none:
+in plain English; 0.5.1 and 0.5.2 make its instructions clearer and turn its thinking off. A setting can use any mix of three files, or none:
 
 - **Dice cast** (character generator): species, body plans, traits, word lists, variants and what
   you can ask for. It holds no characters; characters are what rolling it makes, kept per chat.
@@ -28,7 +28,8 @@ What you get:
   for, and where your message goes. Story Engine checks every item against your files, then rolls
   and tells the narrator as usual. It never switches your active connection. If the call fails or
   times out, the narrator writes as normal and the log says why. The call sends its own max tokens,
-  temperature and a low reasoning effort, over the profile's preset. **Run prompt evals** checks how
+  temperature and reasoning effort (none, so the model answers without thinking first), over the
+  profile's preset. **Run prompt evals** checks how
   well your utility model reads 12 stored test messages. With no utility profile, everything else
   works and you ask for characters in the panel.
 
@@ -72,7 +73,7 @@ What you get:
   for a bug report.
 
 Coming next: who is where, a ledger of facts the story established, contradiction flags and time
-skips (0.5.2 and 0.5.3); then character profiles, scale and space for different body plans,
+skips (0.5.3 and 0.5.4); then character profiles, scale and space for different body plans,
 relationships, and plot.
 
 ## Requirements
