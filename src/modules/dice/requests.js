@@ -327,3 +327,140 @@ function unitWord(cast, k) {
     if (!t) return ' cm';
     return t.unit ? ` ${t.unit}` : '';
 }
+
+// ---- Requests from the utility call (Phase 3: REQUIREMENTS.md U-9a to U-9d, D-7b) -----------------
+
+/** Trait types code computes with: a value the dice cast can't produce is left for the dice to roll. */
+const COMPUTED = new Set(['measure', 'number', 'modifiers']);
+
+/**
+ * Check one request the utility call made from the player's message. Unlike the panel (checkRequest), it is
+ * refused only when its character kind or request group doesn't exist (U-9d); everything else is
+ * clamped or kept and noted (S-9):
+ * - a stated detail outside the request vocabulary, or a value the dice cast can't produce, is kept as
+ *   stated with source "you" and logged (U-9c). A value of a trait code computes with (a measurement,
+ *   a number, a modifier, the body plan) that the dice cast can't use is left for the dice and logged;
+ * - a count outside the request group's range or the dice cast's maximum is clamped and logged.
+ * @param {object} cast
+ * @param {{ kind?: string, group?: string, count?: number, specifics?: object, bounds?: object }} req
+ * @returns {{ ok: boolean, refused?: string, request?: { kind, count, group, shared, fromYou, specifics, kept, bounds, countStated }, notes: string[] }}
+ */
+export function checkChatRequest(cast, req) {
+    const notes = [];
+    const out = { kind: null, count: 1, group: null, shared: [], fromYou: [], specifics: {}, kept: {}, bounds: {}, countStated: false };
+    const n = req.count === undefined || req.count === null ? null : Number(req.count);
+    if (req.group !== undefined && req.group !== null && req.group !== '') {
+        const g = cast.requests.groups[String(req.group).toLowerCase().trim()];
+        if (!g) return { ok: false, refused: `This dice cast has no request group "${req.group}". It has: ${Object.keys(cast.requests.groups).join(', ') || 'none'}.`, notes };
+        out.group = g.id;
+        out.kind = g.kind;
+        out.shared = g.shared;
+        out.fromYou = g.fromYou ?? [];
+        Object.assign(out.specifics, g.specifics);
+        if (req.kind && findKind(cast, req.kind)?.id !== g.kind) notes.push(`The request group ${g.id} rolls ${cast.kinds[g.kind]?.name ?? g.kind} characters, so the character kind "${req.kind}" was not used.`);
+        if (n === null || !Number.isFinite(n)) out.count = g.count[0];
+        else {
+            out.count = clampCount(n, g.count[0], g.count[1]);
+            out.countStated = true;
+            if (out.count !== n) notes.push(`The request group ${g.id} takes ${g.count[0]} to ${g.count[1]} characters, so ${n} became ${out.count}.`);
+        }
+    } else {
+        const kind = req.kind ? findKind(cast, req.kind) : (Object.keys(cast.kinds).length === 1 ? Object.values(cast.kinds)[0] : null);
+        if (!kind) {
+            return {
+                ok: false,
+                refused: req.kind
+                    ? `This dice cast has no character kind "${req.kind}". It has: ${Object.values(cast.kinds).map(k => k.id).join(', ') || 'none'}.`
+                    : `The request names no character kind, and this dice cast has several: ${Object.values(cast.kinds).map(k => k.id).join(', ')}.`,
+                notes,
+            };
+        }
+        out.kind = kind.id;
+        if (n !== null) {
+            const whole = Math.round(n);
+            if (!Number.isFinite(n) || whole < 1) notes.push(`"${req.count}" isn't a number of people, so one character is rolled.`);
+            else {
+                out.count = whole;
+                out.countStated = true;
+                if (whole !== n) notes.push(`${n} people became ${whole}.`);
+            }
+        }
+    }
+    if (out.count > cast.requests.maxPerRequest) {
+        notes.push(`This dice cast rolls at most ${cast.requests.maxPerRequest} characters per request, so ${out.count} became ${cast.requests.maxPerRequest}.`);
+        out.count = cast.requests.maxPerRequest;
+    }
+
+    for (const [k0, v] of Object.entries(isPlainObject(req.specifics) ? req.specifics : {})) {
+        if (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) continue;
+        const k = normalizeFieldName(k0);
+        if (!k) continue;
+        if (k === 'name') {
+            if (typeof v === 'string' && v.trim()) out.specifics.name = v.trim();
+            else notes.push('The stated name was not text, so the dice name the character.');
+            continue;
+        }
+        const t = cast.traits[k];
+        const said = Array.isArray(v) ? v.map(x => String(isPlainObject(x) ? x.what ?? '' : x)).filter(Boolean).join(', ') : String(isPlainObject(v) ? v.value ?? '' : v);
+        if (!said.trim()) continue;
+        if (!t) {
+            out.kept[k] = said.trim();
+            notes.push(`"${k.replace(/_/g, ' ')}" isn't a trait in this dice cast, so it is kept as a free trait: ${said.trim()} (source you).`);
+            continue;
+        }
+        if (t.type === 'hidden') {
+            notes.push(`${k.replace(/_/g, ' ')} is worked out by the dice cast, so the stated value was not used.`);
+            continue;
+        }
+        const askable = cast.requests.vocabulary.includes(k) || Boolean(t.request);
+        const r = checkValue(cast, t, v);
+        if (r.problem) {
+            if (COMPUTED.has(t.type) || k === 'body_plan') {
+                notes.push(`${r.problem} The dice roll ${t.label}.`);
+                continue;
+            }
+            out.kept[k] = said.trim();
+            notes.push(`"${said.trim()}" isn't a ${t.label} this dice cast can roll, so it is kept as stated (source you).`);
+            continue;
+        }
+        if (!askable) {
+            out.kept[k] = r.value;
+            notes.push(`${t.label} isn't in this dice cast's request vocabulary, so it is kept as stated (source you).`);
+            continue;
+        }
+        out.specifics[k] = r.value;
+    }
+
+    // Bounds: a range outside the dice cast's widest is left out and logged.
+    for (const [k0, b] of Object.entries(isPlainObject(req.bounds) ? req.bounds : {})) {
+        const k = normalizeFieldName(k0);
+        if (!Array.isArray(b) || b.length !== 2) { notes.push(`The ${k.replace(/_/g, ' ')} range should be [lowest, highest]; it was left out.`); continue; }
+        const unit = traitUnit(cast, k);
+        let lo = toMetric(b[0] === '' ? null : b[0], unit);
+        let hi = toMetric(b[1] === '' ? null : b[1], unit);
+        const widest = cast.requests.bounds[k];
+        if (!widest && !cast.traits[k]) { notes.push(`"${k.replace(/_/g, ' ')}" has no range in this dice cast; the range was left out.`); continue; }
+        if (lo === null) lo = widest ? widest[0] : -Infinity;
+        if (hi === null) hi = widest ? widest[1] : Infinity;
+        if (lo > hi) { notes.push(`The ${k.replace(/_/g, ' ')} range runs backwards; it was left out.`); continue; }
+        if (widest && (hi < widest[0] || lo > widest[1])) { notes.push(`This dice cast allows ${k.replace(/_/g, ' ')} from ${widest[0]} to ${widest[1]}${unitWord(cast, k)}; the range was left out.`); continue; }
+        if (widest && (lo < widest[0] || hi > widest[1])) {
+            notes.push(`The ${k.replace(/_/g, ' ')} range was narrowed to what this dice cast allows (${widest[0]} to ${widest[1]}${unitWord(cast, k)}).`);
+            lo = Math.max(lo, widest[0]);
+            hi = Math.min(hi, widest[1]);
+        }
+        out.bounds[k] = [lo, hi];
+    }
+
+    // Asks that can't go together are noted, never refused (U-9d): what you said is kept.
+    const problems = [];
+    const implied = impliedValues(cast, out.kind, out.specifics, problems);
+    columnProblems(cast, out.kind, out.specifics, implied, problems);
+    for (const p of problems) notes.push(`${p} Both are kept as stated; the dice roll around them.`);
+    return { ok: true, request: out, notes };
+}
+
+/** A character kind by id or name (case doesn't matter), or null. */
+export function findCharacterKind(cast, k) {
+    return k ? findKind(cast, k) : null;
+}

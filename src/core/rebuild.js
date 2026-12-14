@@ -6,7 +6,8 @@ import { rulesBasis } from './cast/basis.js';
 import { deriveClock } from './clock.js';
 import { deriveHud } from './hud.js';
 import { buildPersonaCharacter } from './persona.js';
-import { getHeader, getRollSet, getTurns, hudReadingFor, isReply, isUserMessage, KEY_READ } from './records.js';
+import { getHeader, getRollSet, getTurns, hudReadingFor, isReply, isUserMessage, KEY_READ, rollSetTurns } from './records.js';
+import { utilityTurnLog } from './utility/log.js';
 import { fingerprint } from './util.js';
 import { makeRules } from './rules.js';
 import { editionNotes, resolveProfile, resolveSpaceData } from './setting/editions.js';
@@ -63,6 +64,9 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
         deferred = [];
     };
     const seenTurns = new Map();
+    // Turns whose whole patch is dropped: a utility patch whose message was edited (S-10b). Rolls made
+    // for them are dropped too.
+    const droppedTurns = new Map();
     chat.forEach((msg, i) => {
         if (isUserMessage(msg)) {
             flush();
@@ -70,26 +74,43 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
                 seenTurns.set(turn.id, i);
                 let readGone = false;
                 let stale = false;
+                let wholeDropped = null;
                 const reasons = [];
                 if (turn.kind === 'turn' && turn.read) {
-                    if (turn.read.replyTag) {
-                        const r = tags.get(turn.read.replyTag);
+                    // A utility patch lists every reply it read (a catch-up reads several, U-1e); an older
+                    // turn names one.
+                    const covers = Array.isArray(turn.read.covers) ? turn.read.covers
+                        : (turn.read.replyTag ? [{ tag: turn.read.replyTag, print: turn.read.replyPrint }] : []);
+                    for (const cv of covers) {
+                        const r = tags.get(cv.tag);
                         if (r === undefined) {
                             readGone = true;
-                            reasons.push('the reply it read was deleted');
-                        } else if (fingerprint(chat[r].mes) !== turn.read.replyPrint) {
+                            reasons.push(covers.length > 1 ? `reply #${cv.at ?? '?'} it read was deleted` : 'the reply it read was deleted');
+                        } else if (fingerprint(chat[r].mes) !== cv.print) {
                             stale = true;
                             reasons.push(`reply #${r} was edited or swiped since it was read`);
                         }
                     }
                     if (turn.read.minePrint && fingerprint(msg.mes) !== turn.read.minePrint) {
-                        stale = true;
-                        reasons.push(`your message #${i} was edited`);
+                        if (turn.utility) {
+                            // S-10b: editing the message removes its whole patch; the next send or edit re-runs the call.
+                            wholeDropped = `your message #${i} was edited after the utility call read it`;
+                        } else {
+                            stale = true;
+                            reasons.push(`your message #${i} was edited`);
+                        }
                     }
                 }
-                turnInfo.push({ id: turn.id, at: i, kind: turn.kind, stale, readGone, reasons, requests: turn.requests?.length ?? 0 });
+                if (turn.utility) log.push(...utilityTurnLog(turn, i, { dropped: wholeDropped }));
+                if (wholeDropped) {
+                    droppedTurns.set(turn.id, wholeDropped);
+                    turnInfo.push({ id: turn.id, at: i, kind: turn.kind, stale: false, readGone: false, dropped: true, reasons: [wholeDropped], requests: turn.requests?.length ?? 0, utility: true });
+                    for (const c of turn.changes ?? []) queue.push({ change: c, at: i, turn: turn.id, dropped: wholeDropped, stale: false });
+                    continue;
+                }
+                turnInfo.push({ id: turn.id, at: i, kind: turn.kind, stale, readGone, reasons, requests: turn.requests?.length ?? 0, utility: Boolean(turn.utility) });
                 if (stale) log.push({ kind: 'turn', level: 'warn', at: i, turn: turn.id, text: `Turn at message #${i} needs a re-check: ${reasons.join('; ')}.` });
-                if (readGone) log.push({ kind: 'turn', level: 'info', at: i, turn: turn.id, text: `Turn at message #${i}: ${reasons.join('; ')}, so what it learned from that reply was undone.` });
+                if (readGone) log.push({ kind: 'turn', level: 'info', at: i, turn: turn.id, text: `Turn at message #${i}: ${reasons.join('; ')}, so what it learned from ${reasons.length > 1 ? 'those replies' : 'that reply'} was undone.` });
                 for (const c of turn.changes ?? []) {
                     const dropped = readGone && c.origin === 'reading' ? 'the reply it came from was deleted' : null;
                     (turn.kind === 'hand' ? deferred : queue).push({ change: c, at: i, turn: turn.id, dropped, stale });
@@ -98,15 +119,23 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
         } else if (isReply(msg)) {
             const rs = getRollSet(msg);
             if (rs) {
-                const dropped = seenTurns.has(rs.forTurn) ? null : 'the message that asked for these rolls was deleted';
-                for (const c of rs.changes) queue.push({ change: { ...c, origin: 'roll' }, at: i, turn: rs.forTurn, dropped, stale: false });
+                const own = rollSetTurns(rs);
+                for (const c of rs.changes) {
+                    // Each roll names the turn it rolls for (v0.5.0); older roll sets name one turn for all.
+                    const forTurn = c.forTurn ?? own[0] ?? null;
+                    const dropped = !seenTurns.has(forTurn) ? 'the message that asked for these rolls was deleted'
+                        : droppedTurns.has(forTurn) ? 'the request it rolled for was removed: your message was edited' : null;
+                    const { forTurn: _f, ...change } = c;
+                    queue.push({ change: { ...change, origin: 'roll' }, at: i, turn: forTurn, dropped, stale: false });
+                }
             }
         }
     });
 
     if (pendingRollSet) {
         for (const c of pendingRollSet.changes) {
-            queue.push({ change: { ...c, origin: 'roll' }, at: chat.length, turn: pendingRollSet.forTurn, dropped: null, stale: false, pending: true });
+            const { forTurn, ...change } = c;
+            queue.push({ change: { ...change, origin: 'roll' }, at: chat.length, turn: forTurn ?? pendingRollSet.forTurn, dropped: null, stale: false, pending: true });
         }
     }
     flush();

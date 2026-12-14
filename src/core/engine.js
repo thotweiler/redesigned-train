@@ -22,15 +22,29 @@
 //   libraryIO?: { read(name): Promise<string|null>, write(name, text): Promise<void> }
 //                                         where setting libraries live (v0.4.1, SP-14b); without it the
 //                                         library is kept in memory for this session only
+//   utilityStatus?(): { on, profileId, profileName, why }   the utility model (Phase 3, U-3a to U-3d)
+//   utilityProfiles?(): Array<{ id, name }>                 the Connection Profiles that can be picked
+//   setUtilityProfile?(id|null): Promise<void>
+//   callUtility?(profileId, messages, { signal, maxTokens, temperature }): Promise<string>
+//                                         one request to the utility model; never switches the active
+//                                         connection (U-3b)
 // }
 
 import { assemble, collectLines, prepareLines } from './inject.js';
 import { renderCleaned, LINE_FORMATS } from './lines.js';
 import {
-    addHandChanges, addTurn, ensureHeader, getHeader, getInjectionRecord, getQueue, getRollSet, getTurns, isReply, isUserMessage,
-    lastReplyIndex, lastUserIndex, removeHandChange, RECORD_VERSION, setInjectionRecord, setRollSet, storeHudReadings, stripInjectionRecord,
+    addHandChanges, addTurn, addUtilityTurn, answeringReplyIndex, ensureHeader, getHeader, getInjectionRecord, getQueue, getRollSet, getTurns,
+    getUtilityTurn, hasCurrentPatch, isReply, isUserMessage, lastPatchedIndex, lastReplyIndex, lastUserIndex, removeHandChange,
+    removeUtilityTurns, RECORD_VERSION, rollSetTurns, setInjectionRecord, setRollSet, storeHudReadings, stripInjectionRecord,
     stripRollSet, targetTurnForReply,
 } from './records.js';
+import { buildInput, builtFields, chatToRead, lastSeenFinder, utilityLists } from './utility/input.js';
+import { runUtilityCall } from './utility/call.js';
+import { readPatch } from './utility/patch.js';
+import { clampSetting, UTILITY_DEFAULTS, UTILITY_REQUEST, utilitySettings } from './utility/settings.js';
+import { utilityFailureLog } from './utility/log.js';
+import { evalReport, scoreReply } from './utility/evals.js';
+import { EVALS } from '../evals/evals.js';
 import { rebuild } from './rebuild.js';
 import { BLOCK_FORMAT } from './blocks.js';
 import { fingerprint, makeId } from './util.js';
@@ -82,6 +96,12 @@ export class Engine {
         /** The setting's library of spaces (SP-14): { settingId, file, spaces, problems, loaded, readOnly } */
         this.library = { settingId: null, file: null, spaces: {}, problems: [], loaded: false, readOnly: false };
         this.libraryIO = host.libraryIO ?? memoryLibraryIO();
+        /** Utility calls that stored nothing (failed, timed out, stopped, skipped), for this session's log (U-6). */
+        this.callLog = [];
+        /** Stop for the utility call in progress (U-1g). */
+        this.utilityAbort = null;
+        /** The last utility call's input, for the panel and the copy block. */
+        this.lastUtilityInput = null;
     }
 
     onUpdate(fn) {
@@ -120,6 +140,9 @@ export class Engine {
             setting: this.chatSetting?.setting ?? null,
             library: this.libraryNow(),
         });
+        // Calls that stored nothing are kept for this session only (U-1g, U-5c).
+        const chatId = this.host.getChatId();
+        for (const e of this.callLog) if (e.chatId === chatId) this.last.log.push(e);
         this.emit();
         return this.last;
     }
@@ -210,12 +233,33 @@ export class Engine {
                 }
             }
 
-            if ((type === 'normal' || type === undefined) && chat.length && isUserMessage(chat[chat.length - 1])) {
+            // The utility call (U-1a, U-1b, U-1f): a normal generation for a message from the player runs it,
+            // unless that message already holds a patch read from its text as it is now; a swipe or
+            // regenerate reuses the stored patch, or runs a call when there is none. Continue,
+            // impersonate and quiet generations never call.
+            let callFor = -1;
+            const isNew = type === 'normal' || type === undefined;
+            if (isNew && chat.length && isUserMessage(chat[chat.length - 1])) {
                 dirty = this.readNewMessage(chat.length - 1) || dirty;
-            } else if ((type === 'normal' || type === undefined) && this.queued().length) {
-                // An empty send: the queued requests join your last message.
+                callFor = chat.length - 1;
+            } else if (isNew && this.queued().length) {
+                // An empty send: the queued requests join your last message. No utility call (U-1f).
                 const u = lastUserIndex(chat);
                 if (u !== -1) dirty = this.readNewMessage(u, { queueOnly: true }) || dirty;
+            } else if (type === 'swipe' || type === 'regenerate') {
+                callFor = lastUserIndex(chat, type === 'swipe' ? chat.length - 1 : chat.length);
+            }
+            if (callFor !== -1 && !hasCurrentPatch(chat[callFor])) {
+                const r = await this.runUtility(callFor, { skipReply: type === 'swipe' ? chat.length - 1 : null, save: false });
+                if (r.outcome === 'stopped') {
+                    // U-1g: nothing stored; SillyTavern writes no reply (the interceptor aborts).
+                    if (dirty) await this.host.saveChat();
+                    this.pending = null;
+                    this.pendingInjection = null;
+                    this.refresh();
+                    return { stopped: true };
+                }
+                if (r.stored) dirty = true;
             }
 
             this.pending = null;
@@ -262,7 +306,7 @@ export class Engine {
         const msg = chat[userIdx];
         const queue = this.queued();
         if (!queueOnly) {
-            const already = getTurns(msg).some(t => t.kind === 'turn' && t.read?.minePrint === fingerprint(msg.mes));
+            const already = getTurns(msg).some(t => t.kind === 'turn' && !t.utility && t.read?.minePrint === fingerprint(msg.mes));
             if (already) return false;
         }
         const base = this.refresh({ withPending: false });
@@ -272,7 +316,7 @@ export class Engine {
         const used = new Set();
         for (const mod of this.registry.list()) {
             if (typeof mod.readMessage !== 'function' || !enabled.has(mod.id)) continue;
-            const queued = queue.filter(q => q.module === mod.id);
+            const queued = queue.filter(q => q.module === mod.id && q.what !== 'patch');
             if (queueOnly && !queued.length) continue;
             try {
                 const out = mod.readMessage(queueOnly ? '' : msg.mes, { state: base.state, rng: this.host.rng, registry: this.registry, ...this.castCtx(), queued }) ?? {};
@@ -285,6 +329,18 @@ export class Engine {
                 console.error(`[Story Engine] ${mod.id} failed to read the message`, e);
             }
         }
+        // Patch values queued through the API (U-19): read by the same readers as the utility call's patch,
+        // with no utility model, and kept on this message like a request from the panel.
+        const patchItems = queue.filter(q => q.what === 'patch');
+        if (patchItems.length) {
+            const ctx = { ...this.utilityCtx(base.state, userIdx), byHand: true };
+            for (const q of patchItems) {
+                const read = readPatch(q.patch ?? {}, { registry: this.registry, enabled, ctx });
+                for (const c of read.changes) changes.push({ ...c, origin: 'request' });
+                for (const r of read.requests) requests.push(r);
+                used.add(q.id);
+            }
+        }
         if (used.size) {
             const h = ensureHeader(this.host.getMeta());
             h.queue = { chatId: this.host.getChatId(), items: queue.filter(q => !used.has(q.id)) };
@@ -295,33 +351,45 @@ export class Engine {
         return true;
     }
 
-    /** Roll fresh dice for the turn the upcoming reply belongs to (swipes re-roll). */
+    /**
+     * Roll fresh dice for the turns the upcoming reply belongs to (swipes re-roll): the panel's queued
+     * requests and the utility call's requests on the same message share one roll set; each roll names
+     * the turn it rolls for.
+     */
     prepareRolls(replyIdx, type) {
         const chat = this.host.getChat();
         const target = targetTurnForReply(chat, replyIdx);
         if (!target) return;
         const base = this.refresh({ withPending: false });
-        const changes = [];
-        for (const req of target.turn.requests) {
-            const mod = this.registry.get(req.module);
-            if (!mod || typeof mod.roll !== 'function' || !this.enabledIds().has(mod.id)) continue;
-            try {
-                for (const c of mod.roll(req, { state: base.state, rules: base.rules, rulesFor: base.rulesFor, rng: this.host.rng, registry: this.registry, ...this.castCtx() }) ?? []) {
-                    changes.push({ id: makeId(`${target.turn.id}.x`, this.host.rng, 5), module: c.module ?? 'roster', type: c.type, data: c.data, origin: 'roll' });
-                }
-            } catch (e) {
-                console.error(`[Story Engine] ${req.module} failed to roll`, e);
-            }
-        }
+        const changes = this.rollTurns(target.turns, base);
         if (changes.some(c => c.type === 'character.rebase')) this.ensureSnapshot();
         const lastIdx = chat.length - 1;
         this.pending = {
-            rollSet: { v: RECORD_VERSION, forTurn: target.turn.id, changes },
+            rollSet: { v: RECORD_VERSION, forTurn: target.turn.id, forTurns: target.turns.map(t => t.id), changes },
             replyIdx,
             type,
             chatLength: chat.length,
             swipeCount: type === 'swipe' && lastIdx >= 0 ? (chat[lastIdx].swipes?.length ?? 0) : null,
         };
+    }
+
+    /** Roll every request of these turns against `base` (a rebuild result). */
+    rollTurns(turns, base) {
+        const changes = [];
+        for (const turn of turns) {
+            for (const req of turn.requests ?? []) {
+                const mod = this.registry.get(req.module);
+                if (!mod || typeof mod.roll !== 'function' || !this.enabledIds().has(mod.id)) continue;
+                try {
+                    for (const c of mod.roll(req, { state: base.state, rules: base.rules, rulesFor: base.rulesFor, rng: this.host.rng, registry: this.registry, ...this.castCtx() }) ?? []) {
+                        changes.push({ id: makeId(`${turn.id}.x`, this.host.rng, 5), forTurn: turn.id, module: c.module ?? 'roster', type: c.type, data: c.data, origin: 'roll' });
+                    }
+                } catch (e) {
+                    console.error(`[Story Engine] ${req.module} failed to roll`, e);
+                }
+            }
+        }
+        return changes;
     }
 
     /** A new swipe is starting on this reply: remove its roll set before ST copies it over. */
@@ -350,11 +418,279 @@ export class Engine {
         }
     }
 
-    /** A message was edited (SillyTavern saves the chat right after this event). */
-    async onMessageEdited() {
+    /**
+     * A message was edited (SillyTavern saves the chat right after this event). Editing a message from
+     * the player that holds a utility patch removes the patch (S-10b) and runs the call again for that
+     * message only (S-4b); requests in the new patch are rolled into the reply that answers it.
+     */
+    async onMessageEdited(mesId = null) {
         this.keepHudReadings();
+        const chat = this.host.getChat();
+        const msg = Number.isInteger(mesId) ? chat[mesId] : null;
+        if (msg && isUserMessage(msg) && getUtilityTurn(msg) && !hasCurrentPatch(msg)) {
+            const gone = new Set(removeUtilityTurns(msg));
+            const r = await this.runUtility(mesId, { save: false });
+            this.rerollAnswer(mesId, gone, r.stored ? getUtilityTurn(msg) : null);
+            await this.host.saveChat();
+        }
         this.refresh();
         await this.ensureSpaces();
+    }
+
+    /**
+     * After a message's patch was replaced (S-4b): the reply that answers it keeps the rolls of its other
+     * turns, drops the rolls of the removed patch, and gets rolls for the new patch's requests.
+     */
+    rerollAnswer(userIdx, goneTurnIds, newTurn) {
+        const chat = this.host.getChat();
+        const ri = answeringReplyIndex(chat, userIdx);
+        if (ri === -1) return false;
+        const reply = chat[ri];
+        const rs = getRollSet(reply);
+        const own = rs ? rollSetTurns(rs) : [];
+        const kept = (rs?.changes ?? []).filter(c => !goneTurnIds.has(c.forTurn ?? own[0]));
+        let added = [];
+        if (newTurn?.requests?.length) {
+            const base = rebuild({ ...this.rebuildArgs(), chat: chat.slice(0, ri) });
+            added = this.rollTurns([newTurn], base);
+            if (added.some(c => c.type === 'character.rebase')) this.ensureSnapshot();
+        }
+        if (!rs && !added.length) return false;
+        const turns = [...own.filter(id => !goneTurnIds.has(id)), ...(added.length ? [newTurn.id] : [])];
+        setRollSet(reply, { v: RECORD_VERSION, forTurn: turns[turns.length - 1] ?? null, forTurns: turns, changes: [...kept, ...added] });
+        return true;
+    }
+
+    /** The arguments of a rebuild of the current chat (without a pending roll set). */
+    rebuildArgs() {
+        return {
+            chat: this.host.getChat(),
+            meta: this.host.getMeta(),
+            registry: this.registry,
+            persona: this.host.getPersona(),
+            pendingRollSet: null,
+            cast: this.chatCast?.cast ?? null,
+            setting: this.chatSetting?.setting ?? null,
+            library: this.libraryNow(),
+        };
+    }
+
+    // ---- The utility call (Phase 3, REQUIREMENTS.md section 5) ---------------------------------
+
+    /** U-3a to U-3d: whether the utility call is on and with which profile, or why it is off. */
+    utilityStatus() {
+        const s = typeof this.host.utilityStatus === 'function' ? this.host.utilityStatus() : null;
+        if (!s) return { on: false, profileId: null, profileName: null, why: 'needs a utility model' };
+        return { on: Boolean(s.on), profileId: s.profileId ?? null, profileName: s.profileName ?? null, why: s.on ? null : (s.why ?? 'needs a utility model') };
+    }
+
+    /** The Connection Profiles the utility model can be picked from (U-3a). */
+    utilityProfiles() {
+        return typeof this.host.utilityProfiles === 'function' ? this.host.utilityProfiles() : [];
+    }
+
+    /** Pick the utility model's Connection Profile, or null for none (U-3a, U-3c). Never switches the active connection. */
+    async setUtilityProfile(profileId) {
+        if (typeof this.host.setUtilityProfile !== 'function') return this.utilityStatus();
+        await this.host.setUtilityProfile(profileId || null);
+        this.refresh();
+        return this.utilityStatus();
+    }
+
+    /** This chat's utility settings: timeout (s), input cap (tokens), retries (ST-24). */
+    utilitySettings() {
+        return utilitySettings(getHeader(this.host.getMeta()).settings.utility);
+    }
+
+    /** Change this chat's utility settings; each value is clamped to its range. */
+    async setUtilitySettings(values = {}) {
+        const h = ensureHeader(this.host.getMeta());
+        const cur = { ...(h.settings.utility ?? {}) };
+        for (const k of Object.keys(UTILITY_DEFAULTS)) {
+            if (values[k] !== undefined && values[k] !== null && values[k] !== '') cur[k] = clampSetting(k, values[k]);
+        }
+        h.settings.utility = cur;
+        await this.host.saveMeta();
+        this.refresh();
+        return utilitySettings(cur);
+    }
+
+    /** Stop the utility call in progress (U-1g). */
+    stopUtility() {
+        if (!this.utilityAbort) return false;
+        this.utilityAbort.abort();
+        return true;
+    }
+
+    /**
+     * Run the utility call for the player's message at `userIdx` and store its patch on that message (S-10a).
+     * Reads every narrator reply since the last successful patch (U-1e). A call that fails, times out, is
+     * stopped or is skipped stores nothing and is logged (U-1g, U-5c, U-12b).
+     * @returns {Promise<{ outcome: string, stored: boolean }>}
+     */
+    async runUtility(userIdx, { skipReply = null, save = true } = {}) {
+        const status = this.utilityStatus();
+        if (!status.on) return { outcome: 'off', stored: false };
+        const chat = this.host.getChat();
+        const msg = chat[userIdx];
+        if (!msg || !isUserMessage(msg)) return { outcome: 'off', stored: false };
+        const chatId = this.host.getChatId();
+        if (getUtilityTurn(msg) && !hasCurrentPatch(msg)) removeUtilityTurns(msg);
+        const settings = this.utilitySettings();
+        const { input, entries, ctx, enabled } = await this.buildUtilityInput(userIdx, { skipReply, cap: settings.inputCap });
+        this.lastUtilityInput = { at: userIdx, chatId, messages: input.messages, tokens: input.tokens, cap: settings.inputCap };
+        if (!input.ok) {
+            this.logCall({ outcome: 'skipped', why: input.why }, userIdx, chatId);
+            return { outcome: 'skipped', stored: false };
+        }
+        const abort = new AbortController();
+        this.utilityAbort = abort;
+        let r;
+        try {
+            r = await runUtilityCall({
+                send: (messages, { signal }) => this.host.callUtility(status.profileId, messages, { signal, maxTokens: UTILITY_REQUEST.maxTokens, temperature: UTILITY_REQUEST.temperature }),
+                messages: input.messages,
+                timeoutMs: settings.timeoutSec * 1000,
+                retries: settings.retries,
+                signal: abort.signal,
+            });
+        } finally {
+            if (this.utilityAbort === abort) this.utilityAbort = null;
+        }
+        // The chat changed while the call ran (a chat switch, a delete): nothing is stored.
+        if (this.host.getChatId() !== chatId || this.host.getChat()[userIdx] !== msg) {
+            if (r.outcome === 'ok') r = { ...r, outcome: 'stopped', why: 'the chat changed while the call ran' };
+        }
+        if (r.outcome !== 'ok') {
+            this.logCall(r, userIdx, chatId);
+            return { outcome: r.outcome, stored: false };
+        }
+        const read = readPatch(r.patch, { registry: this.registry, enabled, ctx });
+        const readAt = entries.filter(e => e.who === 'narrator' && !input.notRead.includes(e.at)).map(e => e.at);
+        addUtilityTurn(chat, userIdx, {
+            changes: read.changes,
+            requests: read.requests,
+            readAt,
+            call: {
+                outcome: 'ok', ms: r.ms, attempts: r.attempts, tokens: input.tokens, cap: settings.inputCap,
+                notRead: input.notRead, cut: input.cutLines.length, notes: read.notes, fields: read.fields, patch: r.patch,
+                profile: status.profileName ?? null,
+            },
+        }, this.host.rng);
+        if (read.changes.length || read.requests.length) this.ensureSnapshot();
+        if (save) await this.host.saveChat();
+        this.refresh();
+        return { outcome: 'ok', stored: true };
+    }
+
+    /**
+     * The utility call's input for the player's message at `userIdx` (U-1e, U-12a, U-12b, U-15): the state
+     * as of that message, the messages to read since the last patch, and the prompt under the input cap.
+     */
+    async buildUtilityInput(userIdx, { skipReply = null, cap = this.utilitySettings().inputCap } = {}) {
+        const chat = this.host.getChat();
+        // The state as of this message: later replies (and a reply a swipe is rewriting) are left out.
+        const upTo = skipReply !== null && skipReply <= userIdx ? skipReply : userIdx + 1;
+        const base = rebuild({ ...this.rebuildArgs(), chat: chat.slice(0, upTo) });
+        const enabled = this.enabledIds();
+        const entries = chatToRead(chat, lastPatchedIndex(chat, userIdx), userIdx);
+        const ctx = this.utilityCtx(base.state, userIdx);
+        const fields = builtFields(this.registry, enabled);
+        const lists = utilityLists(this.registry, enabled, ctx);
+        const input = await buildInput({ fields, lists, entries, countTokens: (t) => this.host.countTokens(t), cap });
+        return { input, entries, ctx, enabled };
+    }
+
+    /** What the utility call's lists and readers get, for the player's message at `userIdx`. */
+    utilityCtx(state, userIdx) {
+        const chat = this.host.getChat();
+        const seen = lastSeenFinder(chat, userIdx);
+        return {
+            state, chat, ...this.castCtx(), setting: this.settingNow(), library: this.libraryNow(), rng: this.host.rng,
+            at: userIdx, lastSeen: seen.names, lastSeenCharacter: seen.character,
+        };
+    }
+
+    /**
+     * U-19: make any change the utility call can make, from plain values with no utility model. `patch` is
+     * written exactly as the utility call writes its JSON (REQUIREMENTS.md 5.2): any of the built fields
+     * (requests, promotions, extras, space, region). It is checked now, the way the call's patch is, and
+     * queued: the player's next message applies it, like a request from the panel.
+     * @returns {Promise<{ ok: boolean, notes: Array<{ level, field, text }>, item?: object }>}
+     */
+    async queuePatch(patch) {
+        if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return { ok: false, notes: [{ level: 'warn', field: null, text: 'A patch is one object of patch fields (REQUIREMENTS.md 5.2).' }] };
+        const enabled = this.enabledIds();
+        const built = new Map(builtFields(this.registry, enabled).map(f => [f.field, f]));
+        if (Object.keys(patch).some(f => built.get(f)?.module === 'dice') && !this.chatCast?.cast) {
+            return { ok: false, notes: [{ level: 'warn', field: null, text: this.chatCast?.refused ?? 'Choose a dice cast for this chat first.' }] };
+        }
+        const chat = this.host.getChat();
+        const state = (this.last ?? this.refresh()).state;
+        // A dry run with the state as it is now: refusals and notes are shown at once.
+        const dry = readPatch(patch, { registry: this.registry, enabled, ctx: { ...this.utilityCtx(state, chat.length), rng: () => 0.5, byHand: true } });
+        if (!dry.changes.length && !dry.requests.length) return { ok: false, notes: dry.notes };
+        const item = { id: makeId('q', this.host.rng), module: 'core', what: 'patch', patch: structuredClone(patch) };
+        const h = ensureHeader(this.host.getMeta());
+        const chatId = this.host.getChatId();
+        const items = h.queue.chatId === chatId ? h.queue.items : [];
+        h.queue = { chatId, items: [...items, item] };
+        await this.host.saveMeta();
+        this.emit();
+        return { ok: true, notes: dry.notes, item };
+    }
+
+    // ---- Prompt evals (U-17a, U-17b, U-17d) ------------------------------------------------------
+
+    /** The prompt evals this release carries: id, what they cover, title. */
+    evalList() {
+        return EVALS.map(e => ({ id: e.id, covers: e.covers, title: e.title }));
+    }
+
+    /**
+     * Send every prompt eval to the chosen utility profile and score each reply (U-17b): an eval passes
+     * alone at 90%. Returns the results and a copyable report; the report lists every eval below 90% with
+     * what it expected and what came back, for the builder to fix the prompt (U-17d). Uses this chat's
+     * timeout and retries; changes nothing in the chat.
+     * @param {{ ids?: string[], onProgress?: (done: number, total: number, result: object) => void }} o
+     */
+    async runEvals({ ids = null, onProgress = null } = {}) {
+        const status = this.utilityStatus();
+        if (!status.on) return { ok: false, why: `The utility call is off: ${status.why}.`, results: [], report: '' };
+        const settings = this.utilitySettings();
+        const list = EVALS.filter(e => !ids || ids.includes(e.id));
+        const results = [];
+        for (const e of list) {
+            const abort = new AbortController();
+            this.utilityAbort = abort;
+            let r;
+            try {
+                r = await runUtilityCall({
+                    send: (messages, { signal }) => this.host.callUtility(status.profileId, messages, { signal, maxTokens: UTILITY_REQUEST.maxTokens, temperature: UTILITY_REQUEST.temperature }),
+                    messages: e.messages,
+                    timeoutMs: settings.timeoutSec * 1000,
+                    retries: settings.retries,
+                    signal: abort.signal,
+                });
+            } finally {
+                if (this.utilityAbort === abort) this.utilityAbort = null;
+            }
+            if (r.outcome === 'stopped') return { ok: false, why: 'Stopped.', results, report: evalReport(results, { version: this.host.versions?.().extension, profile: status.profileName }) };
+            const score = r.outcome === 'ok' || r.outcome === 'unreadable'
+                ? scoreReply(e.expected, r.text ?? JSON.stringify(r.patch ?? {}))
+                : { score: 0, pass: false, matched: [], missed: [], extra: [] };
+            const res = { id: e.id, covers: e.covers, title: e.title, expected: e.expected, reply: r.text ?? null, outcome: r.outcome, problems: r.problems, ms: r.ms, ...score };
+            results.push(res);
+            onProgress?.(results.length, list.length, res);
+        }
+        const report = evalReport(results, { version: this.host.versions?.().extension, profile: status.profileName });
+        return { ok: true, passed: results.filter(r => r.pass).length, total: results.length, results, report };
+    }
+
+    /** Keep a call that stored nothing in this session's log (U-6). */
+    logCall(r, userIdx, chatId = this.host.getChatId()) {
+        this.callLog.push(utilityFailureLog(r, userIdx, { chatId }));
+        if (this.callLog.length > 200) this.callLog.splice(0, this.callLog.length - 200);
     }
 
     /** A message was deleted: a reply that now goes somewhere first gets its space built (SP-6). */
@@ -432,6 +768,7 @@ export class Engine {
     }
 
     onChatChanged() {
+        this.stopUtility();
         this.pending = null;
         this.pendingInjection = null;
         this.chatCast = null;

@@ -6,8 +6,9 @@ message that caused it, so swipes, edits, deletes and branches keep it right aut
 Before the narrator writes, it adds a few short factual lines to the prompt, under a hard token
 cap.
 
-**Version 0.4.0** adds setting files and profiles files to the dice casts, the foundation and the
-in-chat display. A setting can use any mix of three files, or none:
+**Version 0.5.0** adds the utility call: an optional second model, picked from your Connection
+Profiles, reads each message you send before the narrator writes, so you can ask for characters in
+plain English. A setting can use any mix of three files, or none:
 
 - **Dice cast** (character generator): species, body plans, traits, word lists, variants and what
   you can ask for. It holds no characters; characters are what rolling it makes, kept per chat.
@@ -19,11 +20,22 @@ in-chat display. A setting can use any mix of three files, or none:
 
 What you get:
 
+- **Asking for characters in chat** (new in 0.5.0). Pick a Connection Profile under **Utility
+  model**. Once per message you send, before the narrator writes, it reads your message and the
+  narrator's last reply and reports the characters or encounter groups you ask for, in the story
+  ("my three roommates, all anthro dog freshmen") or out of character ("OOC: generate 4 roommates,
+  all freshman dogs"), the new people the narrator introduced (kept as extras), promotions you ask
+  for, and where your message goes. Story Engine checks every item against your files, then rolls
+  and tells the narrator as usual. It never switches your active connection. If the call fails or
+  times out, the narrator writes as normal and the log says why. **Run prompt evals** checks how
+  well your utility model reads 12 stored test messages. With no utility profile, everything else
+  works and you ask for characters in the panel.
+
 - **Files and features.** The panel lists which files the chat has and, for each feature,
   whether it works or which file it still needs.
 - **Setting files** are imported in the panel's **Setting file** section, checked, kept in
-  SillyTavern's user files folder and chosen per chat. This version reads, checks and keeps them;
-  spaces come into play in 0.4.1, and the lines that tell the narrator about them in 0.4.2.
+  SillyTavern's user files folder and chosen per chat. Spaces are in play: each reply's HUD
+  location finds the scene's place, from the setting's library or built from a space kind.
 - **Profiles files** are loaded under **Profiles file (characters, spaces, items)**. Hand-written
   characters join the chat. Loading a new edition of the file lists each character whose profile
   changed, and you choose **Update this chat** or **Keep** for each. A character whose profile is
@@ -58,13 +70,15 @@ What you get:
   narrator is being told, and a change log you can undo from. "Copy state + log" copies it all
   for a bug report.
 
-Coming next: spaces in play (0.4.1) and the narrator's lines about them (0.4.2); then a per-turn
-reading of the story (asking for characters in plain English, who is present), character
-profiles, scale and space for different body plans, relationships, and plot.
+Coming next: who is where, a ledger of facts the story established, contradiction flags and time
+skips (0.5.1 and 0.5.2); then character profiles, scale and space for different body plans,
+relationships, and plot.
 
 ## Requirements
 
-SillyTavern **1.19.0** or later. No API keys; this version makes no AI calls of its own.
+SillyTavern **1.19.0** or later, with Chat Completion. Story Engine needs no API keys of its own:
+the optional utility call uses one of your Connection Profiles (SillyTavern's built-in Connection
+Manager extension must be on).
 
 ## Install
 
@@ -84,7 +98,8 @@ The first line of each in-scene reply, followed by a blank line:
 [Mon, Sept 2, 2024 - 8:05 AM | Dorm lobby | Fall, morning | Sunny | 68°F]
 ```
 
-This is HUD format v1. Story Engine reads each reply's HUD once, when it arrives or is edited,
+This is HUD format v2: the date like `Mon, Sept 2, 2024` or `September 2, 2024`, the time like
+`8:05 AM` or `20:05`. Story Engine reads each reply's HUD once, when it arrives or is edited,
 and keeps the values with that reply. Five parts separated by `|`: date and time (with ` - ` between them), location, season and
 time of day, weather, temperature in °F. Story Engine draws it as the HUD bar, so you don't need
 a regex script to style or hide it. If you keep one anyway, tick only "Alter Chat Display" or
@@ -165,4 +180,6 @@ everything they have.
 
 Everything Story Engine records lives inside your chat files, on the messages that caused it.
 Dice casts and setting files you import are kept in SillyTavern's user files folder. Nothing is sent anywhere except
-the lines Story Engine adds to the narrator's prompt.
+the lines Story Engine adds to the narrator's prompt and, when you pick a utility profile, the utility
+call: your new message, the narrator's recent replies and the names in your files, sent to that
+profile's model.

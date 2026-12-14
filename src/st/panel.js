@@ -108,6 +108,77 @@ export function createPanel(engine, display = null) {
     capInput.addEventListener('change', saveSettings);
     depthInput.addEventListener('change', saveSettings);
 
+    // --- The utility model (Phase 3, REQUIREMENTS.md U-3a, U-19, ST-24) ---------------------------
+    // The profile is one Connection Profile for every chat, with no default; timeout, input cap and
+    // retries are this chat's own. Picking a profile never switches your active connection (U-3b).
+    const utilityStatusBox = el('div', { class: 'se-file-status', id: 'story_engine_utility_status' });
+    const utilitySelect = el('select', { class: 'text_pole', id: 'story_engine_utility_profile' });
+    utilitySelect.addEventListener('change', async () => {
+        const st = await engine.setUtilityProfile(utilitySelect.value || null);
+        toast(st.on ? 'success' : 'info', st.on ? `The utility call now uses ${st.profileName}.` : `The utility call is off: ${st.why}.`);
+    });
+    const numberInput = (id, min, max, step) => el('input', { type: 'number', min: String(min), max: String(max), step: String(step), class: 'text_pole se-num', id });
+    const utilityTimeout = numberInput('story_engine_utility_timeout', 5, 300, 5);
+    const utilityCap = numberInput('story_engine_utility_cap', 1000, 100000, 500);
+    const utilityRetries = numberInput('story_engine_utility_retries', 0, 2, 1);
+    const saveUtility = async () => {
+        const v = await engine.setUtilitySettings({ timeoutSec: utilityTimeout.value, inputCap: utilityCap.value, retries: utilityRetries.value });
+        utilityTimeout.value = String(v.timeoutSec);
+        utilityCap.value = String(v.inputCap);
+        utilityRetries.value = String(v.retries);
+    };
+    for (const i of [utilityTimeout, utilityCap, utilityRetries]) i.addEventListener('change', saveUtility);
+    // U-17b, U-17d: the prompt evals, run with your utility profile; a failure report to copy below 90%.
+    const evalBox = el('div', { class: 'se-evals', id: 'story_engine_evals' });
+    let lastEvalReport = '';
+    const evalCopy = el('div', { class: 'menu_button', id: 'story_engine_evals_copy', style: 'display:none', onclick: async () => {
+        const ok = await copyToClipboard(lastEvalReport);
+        toast(ok ? 'success' : 'error', ok ? 'Eval report copied. Paste it into this project\'s chat.' : 'Copy failed. Your browser blocked the clipboard.');
+    } }, 'Copy eval report');
+    const evalBtn = el('div', { class: 'menu_button', id: 'story_engine_evals_run', onclick: async () => {
+        const total = engine.evalList().length;
+        evalBox.replaceChildren(el('div', { text: `Running ${total} prompt evals…` }));
+        evalCopy.style.display = 'none';
+        const rows = [];
+        const r = await engine.runEvals({ onProgress: (done, all, res) => {
+            rows.push(el('div', { class: `se-eval se-${res.pass ? 'applied' : 'warn'}`, text: `${res.pass ? 'Pass' : 'Fail'} ${Math.round(res.score * 100)}%: ${res.title} (${res.covers})` }));
+            evalBox.replaceChildren(el('div', { text: `${done} of ${all} done…` }), ...rows);
+        } });
+        if (!r.ok && !r.results.length) {
+            evalBox.replaceChildren(el('div', { text: r.why }));
+            return toast('warning', r.why);
+        }
+        lastEvalReport = r.report;
+        const passed = r.results.filter(x => x.pass).length;
+        evalBox.replaceChildren(el('div', { text: `${passed} of ${r.results.length} evals passed (each needs 90%).${r.ok ? '' : ` ${r.why}`}` }), ...rows);
+        evalCopy.style.display = passed < r.results.length ? '' : 'none';
+        toast(passed === r.results.length ? 'success' : 'warning', `${passed} of ${r.results.length} prompt evals passed.`);
+    } }, 'Run prompt evals');
+    const utilitySection = section('Utility model',
+        utilityStatusBox,
+        el('label', { class: 'se-row' }, 'Connection Profile: ', utilitySelect),
+        el('div', { class: 'se-row' },
+            el('label', {}, 'Timeout (s) ', utilityTimeout),
+            el('label', {}, ' Input cap (tokens) ', utilityCap),
+            el('label', {}, ' Retries ', utilityRetries)),
+        el('div', { class: 'se-dim', text: 'Timeout, input cap and retries are for this chat.' }),
+        el('div', { class: 'se-row' }, evalBtn, evalCopy),
+        evalBox);
+    const renderUtility = () => {
+        const st = engine.utilityStatus();
+        const profiles = engine.utilityProfiles();
+        const keep = st.profileId ?? '';
+        utilitySelect.replaceChildren(el('option', { value: '', text: 'none (utility call off)' }),
+            ...profiles.map(p => el('option', { value: p.id, text: p.name })));
+        if (keep && !profiles.some(p => p.id === keep)) utilitySelect.append(el('option', { value: keep, text: '(missing profile)' }));
+        utilitySelect.value = keep;
+        utilityStatusBox.textContent = st.on ? `On: the utility call uses ${st.profileName} once per message you send.` : `Utility call: off: ${st.why}. Everything that needs no AI still works.`;
+        const v = engine.utilitySettings();
+        if (document.activeElement !== utilityTimeout) utilityTimeout.value = String(v.timeoutSec);
+        if (document.activeElement !== utilityCap) utilityCap.value = String(v.inputCap);
+        if (document.activeElement !== utilityRetries) utilityRetries.value = String(v.retries);
+    };
+
     // --- In-chat display ------------------------------------------------------------------
     const displaySwitch = (key, label) => {
         const box = el('input', { type: 'checkbox', id: `story_engine_display_${key}` });
@@ -439,7 +510,7 @@ export function createPanel(engine, display = null) {
         ...v.accommodationNotes.map(a => el('div', { class: 'se-warn', text: a })),
         v.open.length ? el('div', { class: 'se-dim', text: `open fields: ${v.open.map(o => `${o.field} ${o.value}${o.how === 'rolled' ? ' 🎲' : ''}`).join(' · ')}` }) : null) : null);
     const renderSpaces = (here) => {
-        const regionText = here.region ? ` · region ${here.region.name} (${{ space: 'the space\'s own', named: 'named in the Location', previous: 'the previous space\'s', default: 'the default region' }[here.region.how] ?? here.region.how})` : '';
+        const regionText = here.region ? ` · region ${here.region.name} (${{ space: 'the space\'s own', named: 'named in the Location', reported: 'from the utility call', previous: 'the previous space\'s', default: 'the default region' }[here.region.how] ?? here.region.how})` : '';
         const head = here.status === 'space'
             ? `Current space: ${here.name} (${here.ref?.type === 'library' ? 'library space' : `improvised${here.space?.spaceKind ? `, ${here.space.spaceKind.name}` : ''}`})${regionText}${here.carried ? ' · carried: the last reply has no HUD' : ''}`
             : here.status === 'waiting'
@@ -487,6 +558,7 @@ export function createPanel(engine, display = null) {
             el('label', { class: 'se-row' }, 'Token cap for everything injected ', capInput),
             el('label', { class: 'se-row' }, 'Injection depth (0 = right after the last message) ', depthInput)),
         displaySection,
+        utilitySection,
         section('Files and features', featureBox),
         section('Setting file',
             settingStatus,
@@ -589,6 +661,8 @@ export function createPanel(engine, display = null) {
                 ? `This chat's setting file can't be used: ${cs.refused}`
                 : `This chat uses ${cs.name}${cs.edition ? ` (edition ${cs.edition})` : ''}.${cs.fromCard ? ' (This card\'s usual setting file.)' : ''}${cs.updated ? ' It was updated since this chat chose it; renamed ids follow the new edition and removed ones are parked (see the log).' : ''}`;
 
+        renderUtility();
+
         // which features work with this chat's files (F-9)
         const fs = engine.features();
         featureBox.replaceChildren(
@@ -617,7 +691,9 @@ export function createPanel(engine, display = null) {
             ...queue.map(q => el('div', { class: 'se-queue-item' },
                 q.what === 'promote'
                     ? `Promote ${q.name}`
-                    : `${q.count} × ${cc?.kinds?.[q.kind] ?? q.kind}${q.group ? ` (${q.group})` : ''}`,
+                    : q.what === 'patch'
+                        ? `Patch values: ${JSON.stringify(q.patch).slice(0, 120)}`
+                        : `${q.count} × ${cc?.kinds?.[q.kind] ?? q.kind}${q.group ? ` (${q.group})` : ''}`,
                 Object.keys(q.specifics ?? {}).length ? el('span', { class: 'se-dim', text: ` ${Object.entries(q.specifics).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${[].concat(v).join(', ')}`).join('; ')}` }) : null,
                 el('span', { class: 'se-link', text: ' remove', onclick: () => engine.removeQueued(q.id) }))),
         ] : []));

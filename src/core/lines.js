@@ -23,7 +23,7 @@ export const LINE_FORMATS = Object.freeze({
     'LF-1': { tag: '[Time]', priority: 1000, worstCase: '40', built: true, format: '[Time] It is <weekday> <date>, <time> (<time of day>, <season>). Weather: <weather>, <temperature> °F.' },
     'LF-2': { tag: '[Present]', priority: 950, worstCase: '13 + 9n', format: '[Present] In <Space>: <player\'s character>, <Name>, <Name>.' },
     'LF-3': { tag: '[Absent]', priority: 750, worstCase: '28', format: '[Absent] <Name> is <status>; whereabouts: <place>.' },
-    'LF-4': { tag: '[New character]', priority: 800, worstCase: '18 + 35p', built: true, format: '[New character] <Name> (<character kind>): <label>: <value>; <label>: <value>.' },
+    'LF-4': { tag: '[New character]', priority: 800, worstCase: '18 + 35p', built: true, format: '[New character] <Name> (<character kind or encounter group kind>): <label>: <value>; <label>: <value>.' },
     'LF-5': { tag: '[New character details]', priority: 400, worstCase: '15 + 35p', built: true, format: '[New character details] <Name>: <label>: <value>; <label>: <value>.' },
     'LF-6': { tag: '[Promoted]', priority: 800, worstCase: '19 + 35p', built: true, format: '[Promoted] <Name> is now a recurring character: <label>: <value>; <label>: <value>.' },
     'LF-7': { tag: '[Space]', priority: 650, worstCase: '28 + 35p', format: '[Space] <Space> (<space kind>, <Region>): <label>: <value>; <label>: <value>.' },

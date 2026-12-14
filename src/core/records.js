@@ -11,11 +11,13 @@
 //                                               were rolled from (immutable; src/core/cast/basis.js)
 //     queue     = { chatId, items: [Item] }     requests from the panel, used by the next send
 //
-// Turn    = { id, kind: 'turn'|'hand', read?: { replyTag, replyPrint, minePrint },
-//             changes: [Change], requests: [Request] }
+// Turn    = { id, kind: 'turn'|'hand', read?: { replyTag, replyPrint, minePrint, covers? },
+//             changes: [Change], requests: [Request], utility? }
+//   utility: the patch of a utility call (Phase 3, S-10a): { v, outcome, ms, attempts, tokens, notRead,
+//            cut, notes, patch, fields }; read.covers lists every narrator reply it read ({ tag, print, at }).
 // Change  = { id, module, type, data, origin: 'reading'|'request'|'hand'|'roll' }
 // Request = { id, module, type, data }
-// RollSet = { v, forTurn, changes: [Change] }
+// RollSet = { v, forTurn, forTurns?, changes: [Change] }   each roll change names its turn (forTurn)
 // HudReading = { v, format, print, found, ok, onFirstLine, line, values, problems }
 //   The HUD as read when the reply arrived (or was edited). From then on the stored values are
 //   the truth: a later change to the HUD format never re-reads old replies.
@@ -49,6 +51,8 @@ export function getHeader(meta) {
         settings: {
             modules: h?.settings?.modules && typeof h.settings.modules === 'object' ? h.settings.modules : {},
             fieldRules: h?.settings?.fieldRules ?? null,
+            // The utility call's per-chat settings (ST-24): timeout, input cap, retries (src/core/utility/settings.js).
+            utility: h?.settings?.utility && typeof h.settings.utility === 'object' ? h.settings.utility : {},
         },
         cast: h?.cast && typeof h.cast.id === 'string' ? { id: h.cast.id, hash: typeof h.cast.hash === 'string' ? h.cast.hash : null } : null,
         // The chat's setting file (a per-chat setting, S-8), like the cast: { id, hash } or null.
@@ -126,6 +130,81 @@ export function addTurn(chat, userIdx, { changes = [], requests = [] }, rng) {
     };
     ensureTurnRecord(msg).turns.push(turn);
     return turn;
+}
+
+/**
+ * Store a utility call's patch on the player's message (S-10a): one turn holding every item, the call's
+ * outcome, duration and notes, and every narrator reply it read (a catch-up reads several, U-1e). Each
+ * reply it read is tagged, so a later rebuild can tell whether it was deleted, edited or swiped.
+ */
+export function addUtilityTurn(chat, userIdx, { changes = [], requests = [], call, readAt = [] }, rng) {
+    const msg = chat[userIdx];
+    const turnId = makeId('t', rng);
+    const covers = [];
+    for (const i of readAt) {
+        const reply = chat[i];
+        if (!reply || !isReply(reply)) continue;
+        if (!reply.extra || typeof reply.extra !== 'object') reply.extra = {};
+        const tag = reply.extra[KEY_READ]?.tag ?? makeId('r', rng);
+        reply.extra[KEY_READ] = { tag, print: fingerprint(reply.mes) };
+        covers.push({ tag, print: fingerprint(reply.mes), at: i });
+    }
+    const newest = covers[covers.length - 1] ?? null;
+    const turn = {
+        id: turnId,
+        kind: 'turn',
+        read: { replyTag: newest?.tag ?? null, replyPrint: newest?.print ?? null, minePrint: fingerprint(msg.mes), covers },
+        utility: { v: RECORD_VERSION, ...call },
+        changes: changes.map((c, i) => ({ id: `${turnId}.${i + 1}`, origin: c.origin ?? 'reading', module: c.module, type: c.type, data: c.data })),
+        requests: requests.map((r, i) => ({ id: `${turnId}.r${i + 1}`, module: r.module, type: r.type, data: r.data })),
+    };
+    ensureTurnRecord(msg).turns.push(turn);
+    return turn;
+}
+
+/** The utility patch stored on a message from the player, or null. */
+export function getUtilityTurn(msg) {
+    return getTurns(msg).find(t => t.kind === 'turn' && t.utility) ?? null;
+}
+
+/** Whether a message from the player holds a patch read from its text as it is now (U-1b, U-1f, S-10b). */
+export function hasCurrentPatch(msg) {
+    const t = getUtilityTurn(msg);
+    return Boolean(t && t.read?.minePrint === fingerprint(msg.mes));
+}
+
+/** Remove a message's utility patch (its text was edited, S-10b). @returns the removed turn ids */
+export function removeUtilityTurns(msg) {
+    const r = msg?.extra?.[KEY_TURNS];
+    if (!r || !Array.isArray(r.turns)) return [];
+    const gone = r.turns.filter(t => t.kind === 'turn' && t.utility).map(t => t.id);
+    r.turns = r.turns.filter(t => !(t.kind === 'turn' && t.utility));
+    return gone;
+}
+
+/**
+ * The last message from the player before `before` that holds a current utility patch, or -1 (U-1e: a call
+ * reads every narrator reply since the last successful patch).
+ */
+export function lastPatchedIndex(chat, before) {
+    for (let i = Math.min(before, chat.length) - 1; i >= 0; i--) {
+        if (isUserMessage(chat[i]) && hasCurrentPatch(chat[i])) return i;
+    }
+    return -1;
+}
+
+/** The narrator reply that answers the player's message at `userIdx` (the first reply after it), or -1. */
+export function answeringReplyIndex(chat, userIdx) {
+    for (let i = userIdx + 1; i < chat.length; i++) {
+        if (isUserMessage(chat[i])) return -1;
+        if (isReply(chat[i]) && !chat[i].extra?.isSmallSys) return i;
+    }
+    return -1;
+}
+
+/** The turns a roll set rolls for. */
+export function rollSetTurns(rs) {
+    return Array.isArray(rs?.forTurns) && rs.forTurns.length ? rs.forTurns : (rs?.forTurn ? [rs.forTurn] : []);
 }
 
 /**
@@ -223,20 +302,22 @@ export function stripRollSet(msg) {
 }
 
 /**
- * Which turn should a reply generated at `replyIdx` carry rolls for?
- * The newest turn on the nearest earlier user message that has requests and isn't already
- * rolled by an earlier reply between that message and this one.
+ * Which turns should a reply generated at `replyIdx` carry rolls for?
+ * The turns on the nearest earlier user message that have requests (the panel's queue and the utility
+ * call's patch may each have some), unless an earlier reply between that message and this one already
+ * rolled them. `turn` is the newest of them.
  */
 export function targetTurnForReply(chat, replyIdx) {
     const userIdx = lastUserIndex(chat, replyIdx);
     if (userIdx === -1) return null;
     const turns = getTurns(chat[userIdx]).filter(t => t.kind === 'turn' && t.requests?.length);
     if (!turns.length) return null;
-    const turn = turns[turns.length - 1];
+    const ids = new Set(turns.map(t => t.id));
     for (let i = userIdx + 1; i < replyIdx; i++) {
-        if (getRollSet(chat[i])?.forTurn === turn.id) return null;
+        const rs = getRollSet(chat[i]);
+        if (rs && rollSetTurns(rs).some(id => ids.has(id))) return null;
     }
-    return { userIdx, turn };
+    return { userIdx, turn: turns[turns.length - 1], turns };
 }
 
 // ---- HUD readings --------------------------------------------------------------------------

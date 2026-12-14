@@ -3,7 +3,7 @@
 
 import { defaultRng } from '../core/util.js';
 
-export const EXTENSION_VERSION = '0.4.2';
+export const EXTENSION_VERSION = '0.5.0';
 export const SETTINGS_KEY = 'story_engine';
 export const PROMPT_KEY = 'story_engine';
 
@@ -130,6 +130,53 @@ function cardKey() {
 }
 
 /**
+ * The utility model (Phase 3, REQUIREMENTS.md U-3a to U-3e; docs/sillytavern-notes.md §7). The profile is
+ * one Connection Manager profile, picked once for every chat in this extension's settings, with no
+ * default. Requests go through ConnectionManagerRequestService.sendRequest, which builds the request
+ * from that profile and never touches the active connection (U-3b).
+ */
+function connectionManagerOff() {
+    const c = ctx();
+    return Boolean(c.extensionSettings?.disabledExtensions?.includes?.('connection-manager'));
+}
+
+function utilityStatus() {
+    const id = getSettings().utilityProfile ?? null;
+    if (!id) return { on: false, profileId: null, profileName: null, why: 'needs a utility model' };
+    // U-3d: a disabled Connection Manager or a deleted profile counts as no profile; the panel says which.
+    if (connectionManagerOff()) return { on: false, profileId: id, profileName: null, why: 'the Connection Manager extension is turned off' };
+    const profile = (ctx().extensionSettings?.connectionManager?.profiles ?? []).find(p => p.id === id);
+    if (!profile) return { on: false, profileId: id, profileName: null, why: 'the utility profile was deleted' };
+    return { on: true, profileId: id, profileName: profile.name ?? id, why: null };
+}
+
+function utilityProfiles() {
+    if (connectionManagerOff()) return [];
+    const service = ctx().ConnectionManagerRequestService;
+    try {
+        const list = typeof service?.getSupportedProfiles === 'function'
+            ? service.getSupportedProfiles()
+            : (ctx().extensionSettings?.connectionManager?.profiles ?? []);
+        return list.map(p => ({ id: p.id, name: p.name ?? p.id }));
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * One request to the utility model. The call's own max output tokens and temperature override the
+ * profile's preset; the rest of the preset applies (U-3e; sillytavern-notes §7: includePreset is the
+ * default and overridePayload is spread into the request). Returns the reply text.
+ */
+async function callUtility(profileId, messages, { signal, maxTokens, temperature }) {
+    const service = ctx().ConnectionManagerRequestService;
+    if (!service?.sendRequest) throw new Error('Connection Manager is not available');
+    const r = await service.sendRequest(profileId, messages, maxTokens, { stream: false, signal, extractData: true, includePreset: true }, { temperature });
+    if (typeof r === 'string') return r;
+    return String(r?.content ?? '');
+}
+
+/**
  * @param {{ getPersonaKey: () => string|null, stVersion: () => string }} deps
  */
 export function createHost({ getPersonaKey, stVersion }) {
@@ -180,6 +227,15 @@ export function createHost({ getPersonaKey, stVersion }) {
         },
         settingIO,
         libraryIO,
+        utilityStatus,
+        utilityProfiles,
+        setUtilityProfile: async (id) => {
+            const s = getSettings();
+            if (id) s.utilityProfile = String(id);
+            else delete s.utilityProfile;
+            saveSettings();
+        },
+        callUtility,
         getCardSetting: () => {
             const k = cardKey();
             return k ? getSettings().cardSettings[k] ?? null : null;

@@ -25,8 +25,11 @@ globalThis.StoryEngine = { engine, registry };
 // generate_interceptor (manifest) -> awaited by ST before the prompt is built (notes §1).
 // Its first argument is ST's per-generation copy of the chat (script.js:4501-4527): changing a
 // message there changes only the prompt, never the saved chat.
-globalThis.storyEngineInterceptor = async function (coreChat, _contextSize, _abort, type) {
-    await engine.onGenerate(type, coreChat);
+// Its third argument aborts the generation (extensions.js:2024-2049): Stop during the utility call
+// cancels the call and SillyTavern writes no reply (REQUIREMENTS.md U-1g).
+globalThis.storyEngineInterceptor = async function (coreChat, _contextSize, abort, type) {
+    const r = await engine.onGenerate(type, coreChat);
+    if (r?.stopped && typeof abort === 'function') abort(true);
 };
 
 let refreshTimer = null;
@@ -68,9 +71,11 @@ async function init() {
     // A deleted reply may leave a later reply as the first to go somewhere: its space is built (SP-6).
     eventSource.on(eventTypes.MESSAGE_DELETED, () => engine.onMessageDeleted());
     eventSource.on(eventTypes.MESSAGE_RECEIVED, (mesId, type) => engine.onReplyReceived(Number(mesId), type));
-    eventSource.on(eventTypes.MESSAGE_EDITED, () => engine.onMessageEdited());
+    // Editing a message from you that holds a utility patch runs the call again for it (S-4b).
+    eventSource.on(eventTypes.MESSAGE_EDITED, (mesId) => engine.onMessageEdited(Number(mesId)));
     eventSource.on(eventTypes.GENERATION_ENDED, () => engine.onGenerationEnded());
-    eventSource.on(eventTypes.GENERATION_STOPPED, () => engine.onGenerationEnded());
+    // Stop: cancel the utility call if it is running (U-1g), then tidy up like any ended generation.
+    eventSource.on(eventTypes.GENERATION_STOPPED, () => { engine.stopUtility(); engine.onGenerationEnded(); });
     // Everything else is just "something changed": rebuild from the chat (notes §5).
     for (const ev of ['MESSAGE_DELETED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPE_DELETED', 'MESSAGE_SENT', 'PERSONA_CHANGED', 'PERSONA_UPDATED']) {
         if (eventTypes[ev]) eventSource.on(eventTypes[ev], scheduleInject);

@@ -8,7 +8,7 @@
 //             `tier` is left free for major, secondary and extra (PR-2a, Phase 4a).
 //   profile: { ... } | undefined,                   reserved profile keys from a profiles file or the
 //                                                    persona block, kept for later phases (SP-11)
-//   origin: { how: 'requested'|'rolled'|'extra'|'promoted'|'clock'|'by-hand'|'hand-written'|'persona', turn,
+//   origin: { how: 'requested'|'rolled'|'extra'|'encounter'|'promoted'|'clock'|'by-hand'|'hand-written'|'persona', turn,
 //             group?, groupMates? },               group: the cast group it was rolled in (roommates), with the ids rolled with it
 //   castRef: { cast, kind, edition, hash } | null,   the cast version it was rolled from (Phase 2)
 //   basis: { overrides, multipliers } | null,        its own body settings (src/core/cast/basis.js)
@@ -26,6 +26,7 @@ import { canOverwrite, fieldRule, formatValue, isSource, normalizeFieldName, par
 import { isPlainObject } from './util.js';
 import { rulesOf } from './rules.js';
 import { NO_HEADER } from './files.js';
+import { EXTRAS_PROMPT, readExtras } from './extras.js';
 
 /** A new character's origin: how it came in, and the group it was rolled in, if any. */
 function originOf(origin, turn) {
@@ -178,6 +179,12 @@ export const rosterModule = {
                 if (typeof data.profileId === 'string' && data.profileId) slice.characters[data.id].profileId = data.profileId;
                 if (typeof data.profileFile === 'string' && data.profileFile) slice.characters[data.id].profileFile = data.profileFile;
                 if (data.placeholder) slice.characters[data.id].placeholder = true;
+                // An extra the narrator introduced: whether the utility call said it is still in the scene (US-3).
+                if (isPlainObject(data.introduced)) slice.characters[data.id].introduced = { present: data.introduced.present === true };
+                // A member of an encounter group (D-11a): its encounter group, kind and whether it leads.
+                if (isPlainObject(data.encounter) && typeof data.encounter.group === 'string') {
+                    slice.characters[data.id].encounter = { group: data.encounter.group, groupKind: String(data.encounter.groupKind ?? ''), leader: Boolean(data.encounter.leader) };
+                }
                 return slice;
             },
             describe(data) {
@@ -531,6 +538,10 @@ export const rosterModule = {
 
 export const sceneModule = {
     id: 'scene',
+    // The utility call's presence fields built so far (src/core/reserved.js PATCH_FIELDS): extras in v0.5.0.
+    turnFields: {
+        extras: { prompt: EXTRAS_PROMPT, read: readExtras },
+    },
     version: 1,
     name: 'Scene',
     core: true,

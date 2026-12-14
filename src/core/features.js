@@ -13,7 +13,7 @@ export const FEATURES = Object.freeze([
     { id: 'spaces', label: 'Spaces', needs: [], generic: true, phase: '2b (v0.4.1)' },
     { id: 'physics', label: 'Physics', needsAny: ['cast', 'setting'], bodyPlans: true, phase: '4b and 4e' },
     { id: 'world', label: 'Regions, factions, reputation, secrets, conditions, fronts', needs: ['setting'], phase: '3 to 4d' },
-    { id: 'encounterGroups', label: 'Encounter groups', needs: ['cast', 'setting'], phase: '3' },
+    { id: 'encounterGroups', label: 'Encounter groups', needs: ['cast', 'setting'], phase: null },
     { id: 'relationships', label: 'Relationships, open threads, pacing', needs: [], phase: '4c and 4d' },
 ]);
 

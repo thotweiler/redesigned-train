@@ -7,16 +7,21 @@
 // controllers, stances, known-by lists, fronts). In-story changes to spaces (`spaceChanges`, US-31)
 // arrive with Phase 3.
 //
-// One change type, a hand change tied to your latest message (S-6):
+// Reports from the utility call (Phase 3, src/core/spaces/report.js): 'space.reported' and
+// 'region.reported', stored on the player's message and kept in `reports` by message index.
+//
+// A hand change tied to your latest message (S-6):
 //   'kind.picked' { key, location, spaceKind, builtFor: size class id | 'owner', ownerId? }
 //     "use this space kind for the place this Location names" (SP-4, SP-13). Undo takes it back.
 
 import { characterCoreInputs } from '../core-inputs.js';
 import { isPlainObject } from '../util.js';
+import { readRegion, readSpace, REPORT_CHANGES, SPACE_PROMPTS, spacesLists } from './report.js';
 
 export function initialSettingState() {
     return {
         picks: {},
+        reports: {},
         current: { status: 'none', at: null, carried: false, location: null, ref: null, space: null, region: null, regionHow: null, how: 'No HUD yet, so there is no current space.' },
         region: null,
         improvised: {},
@@ -32,7 +37,15 @@ export const spacesModule = {
     core: true,
     slice: 'setting',
     initialState: initialSettingState,
+    // The utility call's fields this module reads (Phase 3, v0.5.0): the space and region the player's message
+    // leads to, compared with the HUD of the reply that answers it (SP-3b).
+    turnFields: {
+        space: { prompt: SPACE_PROMPTS.space, read: readSpace },
+        region: { prompt: SPACE_PROMPTS.region, read: readRegion },
+    },
+    utilityLists: (ctx) => spacesLists(ctx),
     changes: {
+        ...REPORT_CHANGES,
         'kind.picked': {
             validate(data, ctx) {
                 if (!isPlainObject(data) || typeof data.key !== 'string' || !data.key) return { ok: false, reason: 'No place was named.' };

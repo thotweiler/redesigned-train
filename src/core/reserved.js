@@ -5,17 +5,62 @@
 /** Module ids reserved for planned modules: id -> what it is. */
 export const RESERVED_MODULES = Object.freeze({
     contact: 'Contact & senses (planned, after Phase 4b)',
+    // Owners of utility-call patch fields not built yet (REQUIREMENTS.md U-13, 5.2).
+    continuity: 'Continuity ledger (Phase 3, v0.5.2)',
+    items: 'Items (Phase 4a)',
+    knowledge: 'Knowledge and secrets (Phase 4a)',
+    relationships: 'Relationships (Phase 4c)',
+    plot: 'Plot (Phase 4d)',
     // "spaces" was reserved here until the Spaces module was built (v0.4.1); its per-turn field
     // spaceChanges (Phase 3) stays reserved for it below.
 });
 
-/** Per-turn fields (Phase 3 utility-call output) reserved for a planned module: field -> module id. */
-export const RESERVED_TURN_FIELDS = Object.freeze({
-    contact: 'contact',
-    emissions: 'contact',
-    // In-story changes to spaces (REQUIREMENTS.md US-31, SP-15a to SP-15e; 2026-12-13).
-    spaceChanges: 'spaces',
+/**
+ * Every patch field of the utility call (REQUIREMENTS.md 5.2, U-13): field -> { us, owner, built }.
+ * `owner` is the module id that reads it; `built` the release that built it, or null. The utility prompt
+ * describes only built fields (U-15); a patch item in any other field is dropped and logged (U-5b).
+ * Sub-fields are written "observed.secretsUsed".
+ */
+export const PATCH_FIELDS = Object.freeze({
+    requests: Object.freeze({ us: 'US-1', owner: 'dice', built: '0.5.0' }),
+    promotions: Object.freeze({ us: 'US-2', owner: 'dice', built: '0.5.0' }),
+    extras: Object.freeze({ us: 'US-3', owner: 'scene', built: '0.5.0' }),
+    space: Object.freeze({ us: 'US-4', owner: 'spaces', built: '0.5.0' }),
+    region: Object.freeze({ us: 'US-5', owner: 'spaces', built: '0.5.0' }),
+    present: Object.freeze({ us: 'US-6', owner: 'scene', built: null }),
+    positions: Object.freeze({ us: 'US-7', owner: 'scene', built: null }),
+    intensity: Object.freeze({ us: 'US-8', owner: 'scene', built: null }),
+    status: Object.freeze({ us: 'US-9', owner: 'scene', built: null }),
+    whereabouts: Object.freeze({ us: 'US-10', owner: 'scene', built: null }),
+    updates: Object.freeze({ us: 'US-11', owner: 'roster', built: null }),
+    changeEvents: Object.freeze({ us: 'US-12', owner: 'roster', built: null }),
+    movementMode: Object.freeze({ us: 'US-13', owner: 'roster', built: null }),
+    continuityFacts: Object.freeze({ us: 'US-14', owner: 'continuity', built: null }),
+    observed: Object.freeze({ us: 'US-15', owner: 'core', built: null }),
+    timeSkip: Object.freeze({ us: 'US-16', owner: 'core', built: null }),
+    items: Object.freeze({ us: 'US-17, US-18', owner: 'items', built: null }),
+    conditions: Object.freeze({ us: 'US-19', owner: 'roster', built: null }),
+    reveals: Object.freeze({ us: 'US-20', owner: 'knowledge', built: null }),
+    interacting: Object.freeze({ us: 'US-21', owner: 'relationships', built: null }),
+    relationships: Object.freeze({ us: 'US-22', owner: 'relationships', built: null }),
+    links: Object.freeze({ us: 'US-23', owner: 'relationships', built: null }),
+    sceneMode: Object.freeze({ us: 'US-24', owner: 'plot', built: null }),
+    threads: Object.freeze({ us: 'US-25', owner: 'plot', built: null }),
+    pushReport: Object.freeze({ us: 'US-26', owner: 'plot', built: null }),
+    proposedClocks: Object.freeze({ us: 'US-27', owner: 'plot', built: null }),
+    stances: Object.freeze({ us: 'US-28', owner: 'plot', built: null }),
+    circumstance: Object.freeze({ us: 'US-29', owner: 'plot', built: null }),
+    contact: Object.freeze({ us: 'US-30', owner: 'contact', built: null }),
+    emissions: Object.freeze({ us: 'US-30', owner: 'contact', built: null }),
+    spaceChanges: Object.freeze({ us: 'US-31', owner: 'spaces', built: null }),
+    searches: Object.freeze({ us: 'US-32', owner: 'items', built: null }),
+    'observed.secretsUsed': Object.freeze({ us: 'US-33', owner: 'knowledge', built: null }),
 });
+
+/** Per-turn fields not built yet, reserved for their planned module: field -> module id. */
+export const RESERVED_TURN_FIELDS = Object.freeze(Object.fromEntries(
+    Object.entries(PATCH_FIELDS).filter(([, f]) => !f.built).map(([k, f]) => [k, f.owner]),
+));
 
 /**
  * Dice cast keys kept unread until their module arrives: where -> { key: module name }.
@@ -35,8 +80,9 @@ export function reservedProblems(def) {
     const p = [];
     const fields = def?.turnFields && typeof def.turnFields === 'object' ? Object.keys(def.turnFields) : [];
     for (const f of fields) {
-        const owner = RESERVED_TURN_FIELDS[f];
+        const owner = PATCH_FIELDS[f]?.owner;
         if (owner && owner !== def.id) p.push(`the per-turn field "${f}" is reserved for the "${owner}" module.`);
+        else if (!owner) p.push(`"${f}" isn't a patch field of REQUIREMENTS.md 5.2; reserve it in src/core/reserved.js first (U-13).`);
     }
     return p;
 }

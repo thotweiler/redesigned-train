@@ -15,6 +15,7 @@ import { isPlainObject, makeId } from '../../core/util.js';
 import { findModifier, valuesForTraitDisplay } from '../../core/cast/load.js';
 import { rollCharacter } from '../../core/cast/roll.js';
 import { checkRequest, requestMenu } from './requests.js';
+import { DICE_FIELD_PROMPTS, diceLists, encounterArrivalLines, readPromotions, readRequests, rollEncounter } from './chat.js';
 
 
 export const diceModule = {
@@ -36,60 +37,30 @@ export const diceModule = {
     readMessage(text, ctx) {
         const changes = [];
         const requests = [];
-        const cast = ctx.cast;
         // Without the chat's cast nothing can be rolled: keep every request queued.
-        if (!cast) return { changes, requests, used: [] };
+        if (!ctx.cast) return { changes, requests, used: [] };
         for (const item of ctx.queued ?? []) {
-            if (item.what === 'promote') {
-                const c = ctx.state.roster.characters[item.char];
-                if (!c) continue;
-                changes.push({ module: 'roster', type: 'character.promote', origin: 'request', data: { char: item.char, castRef: castRefFor(cast, ctx.castHash, item.kind) } });
-                for (const ch of specificChanges(item.char, item.specifics, c)) changes.push(ch);
-                requests.push({ type: 'roll', data: { chars: [item.char], kind: item.kind, bounds: item.bounds ?? {}, shared: [], promoted: true } });
-                continue;
-            }
-            const ids = [];
-            const created = [];
-            const kindName = cast.kinds[item.kind]?.name ?? item.kind;
-            for (let i = 0; i < (item.count ?? 1); i++) {
-                const id = makeId('c', ctx.rng);
-                ids.push(id);
-                const named = typeof item.specifics?.name === 'string' && item.specifics.name.trim() && (item.count ?? 1) === 1;
-                const fields = {};
-                for (const [k, v] of Object.entries(item.specifics ?? {})) {
-                    if (k === 'name') continue;
-                    fields[k] = toField(v);
-                }
-                created.push({
-                    module: 'roster',
-                    type: 'character.create',
-                    origin: 'request',
-                    data: {
-                        id,
-                        name: named ? item.specifics.name.trim() : `New ${kindName.toLowerCase()}${(item.count ?? 1) > 1 ? ` ${i + 1}` : ''}`,
-                        placeholder: !named,
-                        madeFrom: 'rolled',
-                        origin: { how: 'requested' },
-                        src: 'you',
-                        castRef: castRefFor(cast, ctx.castHash, item.kind),
-                        fields,
-                    },
-                });
-            }
-            // Characters rolled together as a group (roommates, a team) remember it, so later
-            // modules (relationships) can link them.
-            if (item.group) for (const ch of created) ch.data.origin = { how: 'requested', group: item.group, groupMates: ids.filter(x => x !== ch.data.id) };
-            changes.push(...created);
-            // A group that is yours (roommates) takes your dorm and room, unless the request names one of
-            // them: roommates in another dorm are someone else's.
-            const fromYou = (item.fromYou ?? []).some(t => item.specifics?.[t] !== undefined) ? [] : (item.fromYou ?? []);
-            requests.push({ type: 'roll', data: { chars: ids, kind: item.kind, bounds: item.bounds ?? {}, shared: item.shared ?? [], fromYou } });
+            const made = item.what === 'promote'
+                ? (ctx.state.roster.characters[item.char] ? promoteChanges({ char: item.char, kind: item.kind, specifics: item.specifics, bounds: item.bounds }, ctx) : null)
+                : newCharacters({ ...item, how: { how: 'requested' } }, ctx);
+            if (!made) continue;
+            changes.push(...made.changes);
+            requests.push(made.request);
         }
         return { changes, requests };
     },
 
+    // The utility call's fields this module reads (Phase 3, v0.5.0; src/core/reserved.js PATCH_FIELDS).
+    turnFields: {
+        requests: { prompt: DICE_FIELD_PROMPTS.requests, read: (value, ctx) => readRequests(value, ctx, { newCharacters, promote: promoteChanges }) },
+        promotions: { prompt: DICE_FIELD_PROMPTS.promotions, read: (value, ctx) => readPromotions(value, ctx, { newCharacters, promote: promoteChanges }) },
+    },
+    /** The lists the utility call needs for this module's fields (U-12a). */
+    utilityLists: (ctx) => diceLists(ctx),
+
     /** Roll the characters of one request (fresh dice every time: swipes re-roll). */
     roll(request, ctx) {
+        if (request.type === 'encounter' && ctx.cast) return rollEncounter(request, ctx);
         if (request.type !== 'roll' || !ctx.cast) return [];
         const out = [];
         const d = request.data;
@@ -123,6 +94,13 @@ export const diceModule = {
         }
         const promotedIds = new Set(rs.changes.filter(c => c.data?.promoted).map(c => c.data.char));
         const lines = [];
+        // Members of a newly rolled encounter group: one LF-4 line each (D-12c).
+        const members = [];
+        for (const c of rs.changes) {
+            const id = c.data?.char;
+            if (id && !members.includes(id) && state.roster.characters[id]?.encounter) members.push(id);
+        }
+        lines.push(...encounterArrivalLines(state, ctx, members));
         for (const id of order) {
             const ch = state.roster.characters[id];
             if (!ch) continue;
@@ -134,6 +112,60 @@ export const diceModule = {
         return lines;
     },
 };
+
+/**
+ * New characters for one checked request (a panel queue item or a request from the utility call),
+ * created on the player's message, and the roll request that rolls them for the reply.
+ * @param {{ kind, count, group, shared, fromYou, specifics, bounds, profile?, how? }} item
+ */
+export function newCharacters(item, ctx) {
+    const cast = ctx.cast;
+    const ids = [];
+    const created = [];
+    const kindName = cast.kinds[item.kind]?.name ?? item.kind;
+    const count = item.count ?? 1;
+    for (let i = 0; i < count; i++) {
+        const id = makeId('c', ctx.rng);
+        ids.push(id);
+        const named = typeof item.specifics?.name === 'string' && item.specifics.name.trim() && count === 1;
+        const fields = {};
+        for (const [k, v] of Object.entries(item.specifics ?? {})) {
+            if (k === 'name') continue;
+            fields[k] = toField(v);
+        }
+        created.push({
+            module: 'roster',
+            type: 'character.create',
+            origin: 'request',
+            data: {
+                id,
+                name: named ? item.specifics.name.trim() : `New ${kindName.toLowerCase()}${count > 1 ? ` ${i + 1}` : ''}`,
+                placeholder: !named,
+                madeFrom: 'rolled',
+                origin: { ...(item.how ?? { how: 'requested' }) },
+                src: 'you',
+                castRef: castRefFor(cast, ctx.castHash, item.kind),
+                fields,
+                ...(item.profile ? { profile: { ...item.profile } } : {}),
+            },
+        });
+    }
+    // Characters rolled together as a group (roommates, a team) remember it, so later
+    // modules (relationships) can link them.
+    if (item.group) for (const ch of created) ch.data.origin = { ...ch.data.origin, group: item.group, groupMates: ids.filter(x => x !== ch.data.id) };
+    // A group that is yours (roommates) takes your dorm and room, unless the request names one of
+    // them: roommates in another dorm are someone else's.
+    const fromYou = (item.fromYou ?? []).some(t => item.specifics?.[t] !== undefined) ? [] : (item.fromYou ?? []);
+    return { changes: created, request: { type: 'roll', data: { chars: ids, kind: item.kind, bounds: item.bounds ?? {}, shared: item.shared ?? [], fromYou } } };
+}
+
+/** A promotion: the extra becomes a rolled character; your specifics win, the rest is rolled. */
+export function promoteChanges({ char, kind, specifics, bounds }, ctx) {
+    const c = ctx.state.roster.characters[char];
+    const changes = [{ module: 'roster', type: 'character.promote', origin: 'request', data: { char, castRef: castRefFor(ctx.cast, ctx.castHash, kind) } }];
+    for (const ch of specificChanges(char, specifics, c)) changes.push(ch);
+    return { changes, request: { type: 'roll', data: { chars: [char], kind, bounds: bounds ?? {}, shared: [], promoted: true } } };
+}
 
 /**
  * The traits a group takes from your persona (fromYou), where your persona block has them.

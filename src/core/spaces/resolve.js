@@ -5,6 +5,9 @@
 //
 // state.setting = {
 //   picks:      { <location key>: { spaceKind, builtFor, ownerId, changeId } }   your space kind picks (hand changes)
+//   reports:    { <message index>: { space?, region?, spaceChange?, regionChange? } }  what the utility call
+//               reported for the player's message there (US-4, US-5), compared with the HUD of the reply
+//               that answers it (SP-3b)
 //   current:    the scene's space now (see below)
 //   region:     the current region id
 //   improvised: { <key>: { key, name, firstAt, spaceKind, builtFor, ownerId, pick, region, regionHow, status, space } }
@@ -18,7 +21,7 @@
 
 import { characterCoreInputs } from '../core-inputs.js';
 import { resolveSpaceData } from '../setting/editions.js';
-import { locate, placeIndex } from './locate.js';
+import { locate, placeIndex, splitLocation } from './locate.js';
 
 export const KEY_SPACE = 'story_engine_space';
 export const SPACE_RECORD_VERSION = 1;
@@ -75,6 +78,19 @@ function weightOf(characters, id) {
 export function deriveSpaces({ chat, replies, setting, library, slice, characters }) {
     const log = [];
     const picks = slice?.picks ?? {};
+    const reports = slice?.reports ?? {};
+    // The reply that answers each message from the player: the first reply after it (SP-3b).
+    const answers = new Map();
+    let lastUser = -1;
+    chat.forEach((m, i) => {
+        if (m?.is_user) lastUser = i;
+        else if (lastUser !== -1 && !answers.has(lastUser) && m && !m.extra?.isSmallSys) answers.set(lastUser, i);
+    });
+    const reportFor = new Map();
+    for (const [u, r] of Object.entries(reports)) {
+        const at = answers.get(Number(u));
+        if (at !== undefined) reportFor.set(at, r);
+    }
     // Library spaces follow the setting file's renames; a removed region or space kind is parked.
     const lib = {};
     for (const [id, sp] of Object.entries(library ?? {})) {
@@ -103,6 +119,10 @@ export function deriveSpaces({ chat, replies, setting, library, slice, character
             continue;
         }
         const where = locateOnce(location);
+        const rep = reportFor.get(at) ?? null;
+        const said = rep?.space ? (rep.space.libraryId ? rep.space.name ?? rep.space.libraryId : `${rep.space.name} (${kindName(rep.space.spaceKind)})`) : null;
+        const disagree = (what) => log.push({ kind: 'space', level: 'warn', at, text: `The utility call said your message goes to ${said}, but reply #${at}'s Location "${location}" names ${what}. The HUD wins (SP-3b).` });
+        const repRegion = rep?.region && setting?.regions?.[rep.region] ? rep.region : null;
         let entry;
         if (where.space?.type === 'library') {
             const sp = lib[where.space.id];
@@ -110,28 +130,38 @@ export function deriveSpaces({ chat, replies, setting, library, slice, character
             if (where.region && where.region !== region) {
                 log.push({ kind: 'space', level: 'warn', at, text: `Reply #${at}'s Location "${location}" names ${regionName(where.region)}, but ${sp.name} is in ${regionName(region)}; the space's own region counts.` });
             }
+            if (rep?.space && rep.space.libraryId !== sp.id) disagree(`the library space ${sp.name}`);
             entry = { status: 'space', ref: { type: 'library', id: sp.id }, region, regionHow: 'space', how: `"${location}" names the library space ${sp.name}.` };
         } else if (where.space?.type === 'improvised') {
             const imp = improvised.get(where.space.key);
             if (where.region && where.region !== imp.region) {
                 log.push({ kind: 'space', level: 'warn', at, text: `Reply #${at}'s Location "${location}" names ${regionName(where.region)}, but ${imp.name} is in ${regionName(imp.region)}; the space's own region counts.` });
             }
+            if (rep?.space && (rep.space.libraryId || reportKey(rep.space.name, index) !== imp.key)) disagree(`${imp.name}, a place this chat already improvised`);
             entry = { status: imp.status === 'built' ? 'space' : imp.status, ref: { type: 'improvised', key: imp.key }, region: imp.region, regionHow: 'space', how: `"${location}" is ${imp.name}, improvised at reply #${imp.firstAt}; same numbers.` };
         } else {
-            // A new place: its region, then its space kind (a pick wins, then the Location's words).
-            const region = where.region ?? prevRegion ?? setting?.defaultRegion ?? null;
-            const regionHow = where.region ? 'named' : (prevRegion ? 'previous' : 'default');
+            // A new place: its region (the HUD's, then the utility call's, then the previous space's), then
+            // its space kind (your pick wins, then the utility call when it names this place, then the
+            // Location's words, SP-4).
+            if (where.region && repRegion && repRegion !== where.region) {
+                log.push({ kind: 'space', level: 'warn', at, text: `The utility call said your message goes to ${regionName(repRegion)}, but reply #${at}'s Location "${location}" names ${regionName(where.region)}. The HUD wins (SP-3b).` });
+            }
+            const region = where.region ?? repRegion ?? prevRegion ?? setting?.defaultRegion ?? null;
+            const regionHow = where.region ? 'named' : repRegion ? 'reported' : (prevRegion ? 'previous' : 'default');
             const pick = picks[where.key] ?? null;
-            const spaceKind = pick?.spaceKind ?? where.kind;
+            const fromCall = rep?.space?.spaceKind && !where.regionOnly && reportKey(rep.space.name, index) === where.key ? rep.space : null;
+            if (rep?.space && !fromCall) disagree(`another place, "${where.name || location}"`);
+            const spaceKind = pick?.spaceKind ?? fromCall?.spaceKind ?? where.kind;
             if (!spaceKind) {
                 entry = { status: 'waiting', ref: null, key: where.key, name: where.name, region, regionHow, how: `"${location}" matches no library space, no place this chat has been, and no space kind's match words. Pick a space kind for it in the panel.` };
             } else {
                 const kind = setting?.spaceKinds?.[spaceKind];
-                const builtFor = pick?.builtFor ?? kind?.defaultSizeClass ?? null;
-                const ownerId = builtFor === 'owner' ? pick?.ownerId ?? null : null;
+                const by = pick ?? fromCall;
+                const builtFor = by?.builtFor ?? kind?.defaultSizeClass ?? null;
+                const ownerId = builtFor === 'owner' ? by?.ownerId ?? null : null;
                 const ownerWeight = ownerId ? weightOf(characters, ownerId) : null;
                 const imp = { key: where.key, name: where.name, firstAt: at, spaceKind, builtFor, ownerId, pick: pick?.changeId ?? null, region, regionHow, status: 'building', space: null,
-                    found: pick ? 'your pick' : where.kindWord };
+                    found: pick ? 'your pick' : fromCall ? 'the utility call' : where.kindWord };
                 const rec = getSpaceBuild(chat[at]);
                 if (!kind) {
                     imp.status = 'waiting';
@@ -149,6 +179,8 @@ export function deriveSpaces({ chat, replies, setting, library, slice, character
                 seen.clear();
                 const how = pick
                     ? `"${location}" is a new place: your pick, ${kindName(spaceKind)}.`
+                    : fromCall
+                        ? `"${location}" is a new place: the utility call made it ${kindName(spaceKind)}.`
                     : where.regionOnly && where.kindWord?.startsWith('the outdoor space kind')
                         ? `"${location}" names only a region: its open ground, ${kindName(spaceKind)} (${where.kindWord}).`
                         : `"${location}" is a new place: "${where.kindWord}" makes it ${kindName(spaceKind)}.`;
@@ -171,7 +203,15 @@ export function deriveSpaces({ chat, replies, setting, library, slice, character
     const imps = {};
     for (const [k, v] of improvised) imps[k] = v;
     return {
-        slice: { picks, current, region: current.region ?? null, improvised: imps, byReply, needsBuild },
+        slice: { picks, reports, current, region: current.region ?? null, improvised: imps, byReply, needsBuild },
         log,
     };
+}
+
+/**
+ * A reported place name as a match key, without the parts that name a region ("Neighbor's Cabin, Pine
+ * Ridge" -> "neighbors cabin"), so it compares with a Location's place key (SP-3a).
+ */
+export function reportKey(name, index) {
+    return splitLocation(name).filter(p => !index.regions.has(p.norm)).map(p => p.norm).join(' ');
 }
