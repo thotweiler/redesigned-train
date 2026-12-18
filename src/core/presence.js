@@ -29,7 +29,7 @@ const STATUS_DEFINITIONS = 'active: can be in scenes. away: elsewhere by choice.
 /** The prompt entries of the presence fields (U-15). */
 export const PRESENCE_PROMPTS = Object.freeze({
     present: '"present": ["<character id>", ...] the full list of characters in the scene after the player\'s new message: the player\'s character and everyone from the character list who is physically there and can see or hear the scene. Report it every time. People who are not in the character list yet are never in it (they are extras or requests).',
-    positions: '"positions": [{"id": "<character id>", "zone": "<zone>"}] for each present character whose place in the room the text states. Zones: near-<character id>: within arm\'s reach of that character. across-room: in the current space, beyond arm\'s reach of everyone named. out-of-sight: in the current space, hidden from the others.',
+    positions: '"positions": [{"id": "<character id>", "zone": "<zone>"}] only for a present character whose place the text states outright: within arm\'s reach of a named character, apart from everyone, or hidden. Leave out a character whose place the text does not state, and leave "positions" out when the player\'s character is alone. Zones: near-<character id>: within arm\'s reach of that character. across-room: in the current space, beyond arm\'s reach of everyone named. out-of-sight: in the current space, hidden from the others.',
     intensity: '"intensity": [{"id": "<character id>", "intensity": "<word>"}] for each present character, the player\'s character included; calm when the text shows no strong feeling. Words: calm: ordinary feeling. stirred: clearly moved (upset, excited, angry). intense: overwhelmed (rage, panic, elation).',
     status: `"status": [{"characterId": "<id>", "status": "<status>", "cause": "<what happened, one sentence>", "origin": "user" or "narrator"}] when a character's status changes. Statuses: ${STATUS_DEFINITIONS}`,
     whereabouts: '"whereabouts": [{"characterId": "<id>", "place": "<a library space id, a region id, or a few lowercase words such as at work>", "origin": "user" or "narrator"}] when the text says where a character who is not in the scene is or is going.',
@@ -249,9 +249,18 @@ export function readPositions(value, ctx) {
     if (!Array.isArray(value)) { note('warn', 'Positions: the utility call sent something other than a list, so they were left out.'); return res; }
     const chars = ctx.state.roster.characters;
     const out = {};
+    // Who else is in the scene after this patch: its present list (or the roster when it has none), plus the
+    // extras and requested characters it brings in. A character with nobody else there has no position.
+    const p = ctx.patch ?? {};
+    const present = new Set(Array.isArray(p.present) ? p.present.filter(id => typeof id === 'string' && chars[id]) : rosterIds(ctx.state));
+    const player = playerOf(ctx.state);
+    if (player) present.add(player.id);
+    const arriving = (Array.isArray(p.extras) ? p.extras.filter(x => isPlainObject(x) && x.present === true).length : 0)
+        + (Array.isArray(p.requests) ? p.requests.filter(x => isPlainObject(x) && x.present !== false).length : 0);
     value.forEach((item, i) => {
         const tag = `Position ${i + 1}`;
         if (!isPlainObject(item) || typeof item.id !== 'string' || !chars[item.id]) { note('warn', `${tag} doesn't name a character id of this chat, so it was left out.`); return; }
+        if (!arriving && ![...present].some(id => id !== item.id)) { note('info', `${tag}: nobody else is in the scene with ${charName(ctx, item.id)}, so no position was kept.`); return; }
         const zone = lower(item.zone);
         const near = zone.startsWith('near-') ? item.zone.trim().slice(5) : null;
         if (near !== null) {

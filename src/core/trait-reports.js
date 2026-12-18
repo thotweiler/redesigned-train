@@ -13,7 +13,7 @@ import { isPlainObject } from './util.js';
 
 export const TRAIT_PROMPTS = Object.freeze({
     updates: '"updates": [{"characterId": "<id>", "trait": "<trait name>", "value": "<new value, a few words>", "origin": "user" or "narrator"}] when the text changes something about a character that can change from moment to moment (clothing, mood, a held object, hair), never a body measurement.',
-    changeEvents: '"changeEvents": [{"characterId": "<id>", "trait": "<trait name>", "value": "<new value>", "cause": "<what caused it, one sentence>", "origin": "user" or "narrator"}] when something in the story deliberately changes a lasting trait: a size change, a transformation, aging.',
+    changeEvents: '"changeEvents": [{"characterId": "<id>", "trait": "<trait name>", "value": "<new value>", "cause": "<what caused it, one sentence>", "origin": "user" or "narrator"}] when something in the story deliberately changes a lasting trait: a size change, a transformation, aging. A change of body shape (two legs to four, anthro to feral) is "body_plan", with the new body plan as the value, never "species".',
     movementMode: '"movementMode": [{"characterId": "<id>", "mode": "<one of that character\'s movement modes>"}] when a character switches how it moves (flying, swimming, walking); only modes listed for that character.',
 });
 

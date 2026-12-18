@@ -8,7 +8,7 @@
 import { isPlainObject, makeId } from './util.js';
 import { freeTextProblems } from './profile-keys.js';
 
-export const EXTRAS_PROMPT = '"extras": [{"name": "<name>", "oneLine": "<who they are, one sentence of 15 words or fewer>", "present": true or false, "unnamed": true}] for each new person a narrator reply introduced who is not in the character list. Use the name the story gives; when it gives none, use a short description such as "the bartender" and add "unnamed": true. "present": whether they are still in the scene after the player\'s new message.';
+export const EXTRAS_PROMPT = '"extras": [{"name": "<name>", "oneLine": "<who they are, one sentence of 15 words or fewer>", "present": true or false, "unnamed": true}] for each new person a narrator reply introduced who is not in the character list. Use the name the story gives; when it gives none, use a short description such as "the bartender" and add "unnamed": true. A listed character with "no name yet" who is given a name is not new: report the name in "names", never here. "present": whether they are still in the scene after the player\'s new message.';
 
 /** Words in a free-text slot (U-14: 15 or fewer). */
 export function wordCount(text) {
@@ -24,6 +24,11 @@ export function readExtras(value, ctx) {
     if (!Array.isArray(value)) { note('warn', 'Extras: the utility call sent something other than a list, so no extra was read.'); return res; }
     const taken = new Set();
     for (const c of Object.values(ctx.state.roster.characters)) for (const n of [c.name, ...(c.aliases ?? [])]) taken.add(String(n).trim().toLowerCase());
+    // P-12: a name this same patch gives a character of the chat (US-34) is that character's, so an extra
+    // with that name is the same person, not a new one.
+    for (const n of Array.isArray(ctx.patch?.names) ? ctx.patch.names : []) {
+        if (isPlainObject(n) && typeof n.name === 'string' && ctx.state.roster.characters[n.characterId]) taken.add(n.name.trim().replace(/\s+/g, ' ').toLowerCase());
+    }
     value.forEach((item, i) => {
         const tag = `Extra ${i + 1}`;
         if (!isPlainObject(item)) { note('warn', `${tag} was not an object, so it was left out.`); return; }
