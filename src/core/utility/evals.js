@@ -8,12 +8,38 @@
 //
 // An item is one id or word the patch states, found by flattening the patch below (items()). Free text
 // (an extra's one line, a place's name) is not scored. A place's built-for value is scored as code uses it
-// (SP-7c): for a space kind built for its owner, a place with an owner and no "builtFor" counts as "owner". An eval passes alone at 90% or more (U-17b); below
-// that, the run writes a failure report the player can copy for the builder.
+// (SP-7c): for a space kind built for its owner, a place with an owner and no "builtFor" counts as "owner".
+//
+// Each eval is sent 3 times and each run is scored alone: a run passes at 90% or more, and an eval passes
+// when at least 2 of its 3 runs pass (U-17b, decided 2026-12-19). When an eval fails, the run writes a
+// failure report the player can copy for the builder.
 
 import { readPatchText } from './parse.js';
 
 export const PASS_SCORE = 0.9;
+/** U-17b (decided 2026-12-19): how many times each eval is sent, and how many of those runs must pass. */
+export const RUNS_PER_EVAL = 3;
+export const RUNS_TO_PASS = 2;
+
+/** The rule, in the words the panel and the report use. */
+export const PASS_RULE = `each runs ${RUNS_PER_EVAL} times; an eval passes when ${RUNS_TO_PASS} of its ${RUNS_PER_EVAL} runs score ${Math.round(PASS_SCORE * 100)}% or more`;
+
+/**
+ * One eval's result from its scored runs (U-17b): `passedRuns` of `runs.length`, passing at RUNS_TO_PASS.
+ * @param {{ id, covers, title, expected }} e
+ * @param {object[]} runs each a scoreReply() result with the call's outcome, reply and time
+ */
+export function evalResult(e, runs) {
+    const passedRuns = runs.filter(r => r.pass).length;
+    const out = { id: e.id, covers: e.covers, title: e.title, expected: e.expected, runs, passedRuns, pass: passedRuns >= RUNS_TO_PASS };
+    out.runsText = runsText(out);
+    return out;
+}
+
+/** "2 of 3 runs (100%, 75%, 92%)". */
+export function runsText(r) {
+    return `${r.passedRuns} of ${r.runs.length} runs (${r.runs.map(x => pct(x.score)).join(', ')})`;
+}
 
 const norm = (v) => String(v ?? '').trim().toLowerCase().replace(/[\s_]+/g, ' ');
 const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
@@ -81,7 +107,7 @@ export function items(patch, { ownerBuilt = [], playerId = null } = {}) {
     const list = (v) => (Array.isArray(v) ? v.filter(isObj) : []);
     const origin = (p, x) => (x.origin !== undefined ? [`${p} origin=${norm(x.origin)}`] : []);
     for (const id of Array.isArray(patch.present) ? patch.present : []) if (norm(id) !== norm(playerId)) out.push(`present ${norm(id)}`);
-    for (const x of list(patch.positions)) out.push(`position ${norm(x.id)}=${norm(x.zone)}`);
+    // Positions (US-7) left the utility call in v0.5.8 (decided 2026-12-19): a reported one is not scored.
     // US-8 (decided 2026-12-19): only stirred and intense are reported; a "calm" item means the same as
     // leaving the character out, so it is not scored.
     for (const x of list(patch.intensity)) if (norm(x.intensity) !== 'calm') out.push(`intensity ${norm(x.id)}=${norm(x.intensity)}`);
@@ -138,28 +164,36 @@ export function scoreReply(expected, text, { ownerBuilt = [], playerId = null } 
     return scorePatch(expected, parsed.patch, { ownerBuilt, playerId });
 }
 
-const pct = (x) => `${Math.round(x * 100)}%`;
+function pct(x) {
+    return `${Math.round(x * 100)}%`;
+}
 
 /**
- * The copyable report of an eval run: every eval's score, and for each one below 90% what it expected, what
- * came back, and the item differences, so the builder can fix the prompt (U-17d).
+ * The copyable report of an eval run (U-17b, U-17d): every eval's count of passing runs, and for each eval
+ * with a run below 90% what it expected and, run by run, what came back and the item differences, so the
+ * builder can fix the prompt.
+ * @param {object[]} results evalResult() results
  */
 export function evalReport(results, { version = '', profile = '' } = {}) {
-    const failed = results.filter(r => !r.pass);
+    const passed = results.filter(r => r.pass).length;
     const lines = [
         `Story Engine prompt eval report${version ? `, v${version}` : ''}${profile ? `, utility profile "${profile}"` : ''}`,
-        `${results.length - failed.length} of ${results.length} evals passed (each needs ${pct(PASS_SCORE)}).`,
+        `${passed} of ${results.length} evals passed (${PASS_RULE}).`,
         '',
     ];
-    for (const r of results) lines.push(`${r.pass ? 'PASS' : 'FAIL'} ${r.id} (${r.covers}) ${pct(r.score)}: ${r.title}`);
-    for (const r of failed) {
-        lines.push('', `---- ${r.id}: ${r.title} ----`);
-        if (r.outcome && r.outcome !== 'ok') lines.push(`Call: ${r.outcome}${r.problems?.length ? ` (${r.problems.join('; ')})` : ''}`);
-        if (r.unreadable) lines.push(`Unreadable: ${r.unreadable}`);
+    for (const r of results) lines.push(`${r.pass ? 'PASS' : 'FAIL'} ${r.id} (${r.covers}) ${runsText(r)}: ${r.title}`);
+    for (const r of results.filter(x => x.runs.some(run => !run.pass))) {
+        lines.push('', `---- ${r.id}: ${r.title} (${r.pass ? 'PASS' : 'FAIL'}, ${r.passedRuns} of ${r.runs.length} runs) ----`);
         lines.push(`Expected: ${JSON.stringify(r.expected)}`);
-        lines.push(`Reply: ${r.reply ?? '(none)'}`);
-        if (r.missed?.length) lines.push(`Missed: ${r.missed.join(' | ')}`);
-        if (r.extra?.length) lines.push(`Extra: ${r.extra.join(' | ')}`);
+        r.runs.forEach((run, i) => {
+            if (run.pass) return;
+            lines.push(`Run ${i + 1}, ${pct(run.score)}:`);
+            if (run.outcome && run.outcome !== 'ok') lines.push(`Call: ${run.outcome}${run.problems?.length ? ` (${run.problems.join('; ')})` : ''}`);
+            if (run.unreadable) lines.push(`Unreadable: ${run.unreadable}`);
+            lines.push(`Reply: ${run.reply ?? '(none)'}`);
+            if (run.missed?.length) lines.push(`Missed: ${run.missed.join(' | ')}`);
+            if (run.extra?.length) lines.push(`Extra: ${run.extra.join(' | ')}`);
+        });
     }
     return lines.join('\n');
 }

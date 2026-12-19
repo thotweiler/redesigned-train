@@ -1,7 +1,8 @@
-// Presence: who is in the scene (the roster), each character's status and whereabouts, where present
-// characters stand and how strongly they feel, and the names given to characters known only by a
-// description (REQUIREMENTS.md P-1a to P-1e, P-2, P-3, P-5, P-11, P-12, US-6 to US-10, US-34, U-8b, U-18,
-// ST-13; line formats LF-2 and LF-3). Owned by the scene module (src/core/roster.js). Pure.
+// Presence: who is in the scene (the roster), each character's status and whereabouts, how strongly
+// present characters feel, and the names given to characters known only by a description (REQUIREMENTS.md
+// P-1a to P-1e, P-2, P-3, P-5, P-11, P-12, US-6, US-8 to US-10, US-34, U-8b, U-18, ST-13; line formats LF-2
+// and LF-3). Owned by the scene module (src/core/roster.js). Pure. Positions (US-7) left the utility call
+// in v0.5.8 (decided 2026-12-19) and stay reserved until Phase 4e.
 //
 // The roster is state, never a guess: the player's character is always present (P-1a); the others are the
 // characters the latest present list names (a patch's `present`, the panel's corrections, the chat-start
@@ -19,8 +20,6 @@ import { namedIn } from './display.js';
 import { MINUTES_PER_DAY } from './clock.js';
 import { normalizePlace } from './spaces/locate.js';
 
-/** Zones (5.3): where a present character is. */
-export const ZONE_WORDS = Object.freeze(['across-room', 'out-of-sight']);
 /** Intensity words (5.3). */
 export const INTENSITY_WORDS = Object.freeze(['calm', 'stirred', 'intense']);
 
@@ -29,7 +28,6 @@ const STATUS_DEFINITIONS = 'active: can be in scenes. away: elsewhere by choice.
 /** The prompt entries of the presence fields (U-15). */
 export const PRESENCE_PROMPTS = Object.freeze({
     present: '"present": ["<character id>", ...] the full list of characters in the scene after the player\'s new message: the player\'s character and everyone from the character list who is physically there and can see or hear the scene. Report it every time. People who are not in the character list yet are never in it (they are extras or requests).',
-    positions: '"positions": [{"id": "<character id>", "zone": "<zone>"}] only for a present character whose place the text states outright: within arm\'s reach of a named character, apart from everyone, or hidden. Leave out a character whose place the text does not state, and leave "positions" out when the player\'s character is alone. Zones: near-<character id>: within arm\'s reach of that character. across-room: in the current space, beyond arm\'s reach of everyone named. out-of-sight: in the current space, hidden from the others.',
     intensity: '"intensity": [{"id": "<character id>", "intensity": "<word>"}] only for a present character whose words or actions in the text show a strong feeling; leave out everyone else, who counts as calm (ordinary feeling). Words: stirred: clearly moved (upset, excited, angry). intense: overwhelmed (rage, panic, elation).',
     status: `"status": [{"characterId": "<id>", "status": "<status>", "cause": "<what happened, one sentence>", "origin": "user" or "narrator"}] when a character's status changes. Statuses: ${STATUS_DEFINITIONS}`,
     whereabouts: '"whereabouts": [{"characterId": "<id>", "place": "<a library space id, a region id, or a few lowercase words such as at work>", "origin": "user" or "narrator"}] when the text says where a character who is not in the scene is or is going.',
@@ -242,41 +240,6 @@ export function readPresent(value, ctx) {
     return res;
 }
 
-/** US-7: where present characters stand. */
-export function readPositions(value, ctx) {
-    const res = { changes: [], notes: [] };
-    const note = (level, text) => res.notes.push({ level, text });
-    if (!Array.isArray(value)) { note('warn', 'Positions: the utility call sent something other than a list, so they were left out.'); return res; }
-    const chars = ctx.state.roster.characters;
-    const out = {};
-    // Who else is in the scene after this patch: its present list (or the roster when it has none), plus the
-    // extras and requested characters it brings in. A character with nobody else there has no position.
-    const p = ctx.patch ?? {};
-    const present = new Set(Array.isArray(p.present) ? p.present.filter(id => typeof id === 'string' && chars[id]) : rosterIds(ctx.state));
-    const player = playerOf(ctx.state);
-    if (player) present.add(player.id);
-    const arriving = (Array.isArray(p.extras) ? p.extras.filter(x => isPlainObject(x) && x.present === true).length : 0)
-        + (Array.isArray(p.requests) ? p.requests.filter(x => isPlainObject(x) && x.present !== false).length : 0);
-    value.forEach((item, i) => {
-        const tag = `Position ${i + 1}`;
-        if (!isPlainObject(item) || typeof item.id !== 'string' || !chars[item.id]) { note('warn', `${tag} doesn't name a character id of this chat, so it was left out.`); return; }
-        if (!arriving && ![...present].some(id => id !== item.id)) { note('info', `${tag}: nobody else is in the scene with ${charName(ctx, item.id)}, so no position was kept.`); return; }
-        const zone = lower(item.zone);
-        const near = zone.startsWith('near-') ? item.zone.trim().slice(5) : null;
-        if (near !== null) {
-            if (!chars[near]) { note('warn', `${tag}: "${String(item.zone).slice(0, 40)}" names no character id of this chat, so ${charName(ctx, item.id)}'s position was left out.`); return; }
-            if (near === item.id) { note('warn', `${tag}: ${charName(ctx, item.id)} can't be near ${charName(ctx, item.id)}, so it was left out.`); return; }
-            out[item.id] = `near-${near}`;
-            return;
-        }
-        if (!ZONE_WORDS.includes(zone)) { note('warn', `${tag}: "${String(item.zone ?? '').slice(0, 40)}" isn't a zone (near-<id>, across-room, out-of-sight), so it was left out.`); return; }
-        out[item.id] = zone;
-    });
-    if (!Object.keys(out).length) return res;
-    res.changes.push({ module: 'scene', type: 'positions.set', origin: 'reading', data: { positions: out } });
-    return res;
-}
-
 /**
  * US-8: how strongly each present character feels now. Only stirred and intense are listed; a present
  * character left out is calm (decided 2026-12-19), so every patch replaces the turn's feelings, and a
@@ -423,7 +386,6 @@ export const SCENE_CHANGES = {
         apply(slice, data, ctx) {
             slice.present = [...data.present];
             slice.rosterSet = true;
-            slice.positions = keepOnly(slice.positions, data.present);
             slice.intensity = keepOnly(slice.intensity, data.present);
             snapshot(slice, ctx);
             return slice;
@@ -467,29 +429,12 @@ export const SCENE_CHANGES = {
         apply(slice, data, ctx) {
             slice.present = slice.present.filter(id => !data.ids.includes(id));
             slice.rosterSet = true;
-            slice.positions = keepOnly(slice.positions, slice.present);
             slice.intensity = keepOnly(slice.intensity, slice.present);
             snapshot(slice, ctx);
             return slice;
         },
         describe(data, ctx) {
             return `${data.ids.map(id => ctx.state.roster.characters[id]?.name ?? id).join(', ')} ${data.ids.length === 1 ? 'is' : 'are'} no longer present.`;
-        },
-    },
-    'positions.set': {
-        validate(data, ctx) {
-            if (!isPlainObject(data?.positions)) return { ok: false, reason: 'No positions.' };
-            const out = {};
-            for (const [id, z] of Object.entries(data.positions)) if (ctx.state.roster.characters[id]) out[id] = z;
-            return Object.keys(out).length ? { ok: true, data: { positions: out } } : { ok: false, reason: 'None of those characters is in this chat.' };
-        },
-        apply(slice, data) {
-            slice.positions = { ...data.positions };
-            return slice;
-        },
-        describe(data, ctx) {
-            const nm = (id) => ctx.state.roster.characters[id]?.name ?? id;
-            return `Positions: ${Object.entries(data.positions).map(([id, z]) => `${nm(id)} ${z.startsWith('near-') ? `near ${nm(z.slice(5))}` : z.replace('-', ' ')}`).join('; ')}.`;
         },
     },
     'intensity.set': {

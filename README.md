@@ -6,13 +6,13 @@ message that caused it, so swipes, edits, deletes and branches keep it right aut
 Before the narrator writes, it adds a few short factual lines to the prompt, under a hard token
 cap.
 
-**Version 0.5.7.** Since 0.5.0, an optional second model, picked from your Connection Profiles (the
+**Version 0.5.8.** Since 0.5.0, an optional second model, picked from your Connection Profiles (the
 utility call), reads each message you send before the narrator writes, so you can ask for characters
 in plain English; 0.5.1 to 0.5.4 make its instructions clearer, turn its thinking off, show it
 only the setting words you actually use, and let a setting file mark places built for their owner.
 0.5.5 tracks who is where: who is in the scene, each character's status and whereabouts, changes the
 story makes to characters, names the story gives to unnamed people, and SillyTavern group chats; 0.5.6
-and 0.5.7 make its instructions about those clearer. A setting can use any mix of three files, or none:
+to 0.5.8 make its instructions about those clearer. A setting can use any mix of three files, or none:
 
 - **Dice cast** (character generator): species, body plans, traits, word lists, variants and what
   you can ask for. It holds no characters; characters are what rolling it makes, kept per chat.
@@ -34,7 +34,7 @@ What you get:
   times out, the narrator writes as normal and the log says why. The call sends its own max tokens,
   temperature and reasoning effort (none, so the model answers without thinking first), over the
   profile's preset. **Run prompt evals** checks how
-  well your utility model reads 19 stored test messages. With no utility profile, everything else
+  well your utility model reads 19 stored test messages, sending each 3 times. With no utility profile, everything else
   works and you ask for characters in the panel.
 - **Who is where** (new in 0.5.5). The utility call also reports who is in the scene, how each of
   them feels (a strong feeling, or calm), each character's status (active, away, missing, captured, dead) and whereabouts, changes
@@ -86,7 +86,7 @@ What you get:
   narrator is being told, and a change log you can undo from. "Copy state + log" copies it all
   for a bug report.
 
-Coming next: a ledger of facts the story established, contradiction flags and time skips (0.5.8);
+Coming next: a ledger of facts the story established, contradiction flags and time skips (0.5.9);
 then character profiles, scale and space for different body plans,
 relationships, and plot.
 

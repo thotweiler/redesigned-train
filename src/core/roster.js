@@ -27,7 +27,7 @@ import { isPlainObject } from './util.js';
 import { rulesOf } from './rules.js';
 import { NO_HEADER } from './files.js';
 import { EXTRAS_PROMPT, readExtras } from './extras.js';
-import { PRESENCE_PROMPTS, SCENE_CHANGES, presenceLines, readIntensity, readNames, readPositions, readPresent, readStatus, readWhereabouts } from './presence.js';
+import { PRESENCE_PROMPTS, SCENE_CHANGES, presenceLines, readIntensity, readNames, readPresent, readStatus, readWhereabouts } from './presence.js';
 import { MOVEMENT_MODE_CHANGE, TRAIT_PROMPTS, readChangeEvents, readMovementMode, readUpdates } from './trait-reports.js';
 
 /** A new character's origin: how it came in, and the group it was rolled in, if any. */
@@ -568,7 +568,8 @@ export const rosterModule = {
 export const sceneModule = {
     id: 'scene',
     // The utility call's presence fields (src/core/reserved.js PATCH_FIELDS): extras in v0.5.0; present,
-    // positions, intensity, status, whereabouts and names in v0.5.5 (src/core/presence.js). `order`: a status
+    // intensity, status, whereabouts and names in v0.5.5 (src/core/presence.js); positions left the call in
+    // v0.5.8 and stay reserved until Phase 4e (US-7, decided 2026-12-19). `order`: a status
     // change applies before the present list, and the present list before the characters a request or an
     // extra brings in (P-1e).
     turnFields: {
@@ -576,7 +577,6 @@ export const sceneModule = {
         status: { prompt: PRESENCE_PROMPTS.status, read: readStatus, order: 10 },
         whereabouts: { prompt: PRESENCE_PROMPTS.whereabouts, read: readWhereabouts, order: 20 },
         present: { prompt: PRESENCE_PROMPTS.present, read: readPresent, order: 30, always: true },
-        positions: { prompt: PRESENCE_PROMPTS.positions, read: readPositions, order: 40 },
         intensity: { prompt: PRESENCE_PROMPTS.intensity, read: readIntensity, order: 40, always: true },
         extras: { prompt: EXTRAS_PROMPT, read: readExtras, order: 60 },
     },
@@ -587,7 +587,7 @@ export const sceneModule = {
     reads: ['roster'],
     // present: who is present besides the player's character; rosterSet: a patch or a hand change has set it;
     // timeline: the present list after each change, for the character strip of each reply.
-    initialState: () => ({ present: [], location: null, rosterSet: false, positions: {}, intensity: {}, status: {}, whereabouts: {}, timeline: [] }),
+    initialState: () => ({ present: [], location: null, rosterSet: false, intensity: {}, status: {}, whereabouts: {}, timeline: [] }),
     changes: SCENE_CHANGES,
     /** [Present] and [Absent] (LF-2, LF-3, P-2). */
     inject(state, ctx) {

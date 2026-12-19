@@ -128,7 +128,8 @@ export function createPanel(engine, display = null) {
         utilityRetries.value = String(v.retries);
     };
     for (const i of [utilityTimeout, utilityCap, utilityRetries]) i.addEventListener('change', saveUtility);
-    // U-17b, U-17d: the prompt evals, run with your utility profile; a failure report to copy below 90%.
+    // U-17b, U-17d: the prompt evals, run with your utility profile, each 3 times; a failure report to copy
+    // when an eval fails (an eval passes when 2 of its 3 runs score 90% or more).
     const evalBox = el('div', { class: 'se-evals', id: 'story_engine_evals' });
     let lastEvalReport = '';
     const evalCopy = el('div', { class: 'menu_button', id: 'story_engine_evals_copy', style: 'display:none', onclick: async () => {
@@ -141,8 +142,8 @@ export function createPanel(engine, display = null) {
         evalCopy.style.display = 'none';
         const rows = [];
         const r = await engine.runEvals({ onProgress: (done, all, res) => {
-            rows.push(el('div', { class: `se-eval se-${res.pass ? 'applied' : 'warn'}`, text: `${res.pass ? 'Pass' : 'Fail'} ${Math.round(res.score * 100)}%: ${res.title} (${res.covers})` }));
-            evalBox.replaceChildren(el('div', { text: `${done} of ${all} done…` }), ...rows);
+            if (res) rows.push(el('div', { class: `se-eval se-${res.pass ? 'applied' : 'warn'}`, text: `${res.pass ? 'Pass' : 'Fail'} ${res.runsText}: ${res.title} (${res.covers})` }));
+            evalBox.replaceChildren(el('div', { text: `${done} of ${all} runs done…` }), ...rows);
         } });
         if (!r.ok && !r.results.length) {
             evalBox.replaceChildren(el('div', { text: r.why }));
@@ -150,7 +151,7 @@ export function createPanel(engine, display = null) {
         }
         lastEvalReport = r.report;
         const passed = r.results.filter(x => x.pass).length;
-        evalBox.replaceChildren(el('div', { text: `${passed} of ${r.results.length} evals passed (each needs 90%).${r.ok ? '' : ` ${r.why}`}` }), ...rows);
+        evalBox.replaceChildren(el('div', { text: `${passed} of ${r.results.length} evals passed (${r.rule}).${r.ok ? '' : ` ${r.why}`}` }), ...rows);
         evalCopy.style.display = passed < r.results.length ? '' : 'none';
         toast(passed === r.results.length ? 'success' : 'warning', `${passed} of ${r.results.length} prompt evals passed.`);
     } }, 'Run prompt evals');
@@ -766,7 +767,6 @@ export function createPanel(engine, display = null) {
         const bits = [];
         if (p.tier !== 'extra') bits.push(`status: ${p.status}${p.cause ? ` (${p.cause})` : ''}`);
         if (!p.present && p.tier !== 'extra') bits.push(`whereabouts: ${p.whereabouts ?? 'unknown'}${p.whereaboutsHow === 'schedule' ? ' (from the schedule)' : p.whereaboutsHow === 'reported' ? ' (reported)' : ''}`);
-        if (p.position) bits.push(`position: ${p.position}`);
         if (p.intensity) bits.push(`feeling: ${p.intensity}`);
         if (p.member) bits.push('group chat member');
         return bits.length ? el('div', { class: 'se-dim se-where', text: bits.join(' · ') }) : null;

@@ -28,7 +28,8 @@ export const PATCH_FIELDS = Object.freeze({
     space: Object.freeze({ us: 'US-4', owner: 'spaces', built: '0.5.0' }),
     region: Object.freeze({ us: 'US-5', owner: 'spaces', built: '0.5.0' }),
     present: Object.freeze({ us: 'US-6', owner: 'scene', built: '0.5.5' }),
-    positions: Object.freeze({ us: 'US-7', owner: 'scene', built: '0.5.5' }),
+    // Built in v0.5.5, taken out of the utility call in v0.5.8 until Phase 4e (decided 2026-12-19).
+    positions: Object.freeze({ us: 'US-7', owner: 'scene', built: null }),
     intensity: Object.freeze({ us: 'US-8', owner: 'scene', built: '0.5.5' }),
     status: Object.freeze({ us: 'US-9', owner: 'scene', built: '0.5.5' }),
     whereabouts: Object.freeze({ us: 'US-10', owner: 'scene', built: '0.5.5' }),

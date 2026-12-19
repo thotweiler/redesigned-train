@@ -43,7 +43,7 @@ import { runUtilityCall } from './utility/call.js';
 import { readPatch } from './utility/patch.js';
 import { clampSetting, UTILITY_DEFAULTS, UTILITY_REQUEST, utilitySettings } from './utility/settings.js';
 import { utilityFailureLog } from './utility/log.js';
-import { evalReport, scoreReply } from './utility/evals.js';
+import { PASS_RULE, RUNS_PER_EVAL, evalReport, evalResult, scoreReply } from './utility/evals.js';
 import { EVALS } from '../evals/evals.js';
 import { rebuild } from './rebuild.js';
 import { BLOCK_FORMAT } from './blocks.js';
@@ -653,43 +653,53 @@ export class Engine {
     }
 
     /**
-     * Send every prompt eval to the chosen utility profile and score each reply (U-17b): an eval passes
-     * alone at 90%. Returns the results and a copyable report; the report lists every eval below 90% with
-     * what it expected and what came back, for the builder to fix the prompt (U-17d). Uses this chat's
-     * timeout and retries; changes nothing in the chat.
-     * @param {{ ids?: string[], onProgress?: (done: number, total: number, result: object) => void }} o
+     * Send every prompt eval to the chosen utility profile RUNS_PER_EVAL times and score each reply alone
+     * (U-17b): a run passes at 90%, and an eval passes when RUNS_TO_PASS of its runs pass (decided
+     * 2026-12-19). Returns the results and a copyable report; the report shows each eval's count of passing
+     * runs and, for every run below 90%, what it expected and what came back, for the builder to fix the
+     * prompt (U-17d). Uses this chat's timeout and retries; changes nothing in the chat. Stop ends the run;
+     * the evals finished so far are kept.
+     * @param {{ ids?: string[], onProgress?: (runsDone: number, runsTotal: number, finished: object|null) => void }} o
+     *   `finished`: the eval result when that run was an eval's last, else null
      */
     async runEvals({ ids = null, onProgress = null } = {}) {
         const status = this.utilityStatus();
-        if (!status.on) return { ok: false, why: `The utility call is off: ${status.why}.`, results: [], report: '' };
+        if (!status.on) return { ok: false, why: `The utility call is off: ${status.why}.`, results: [], report: '', rule: PASS_RULE };
         const settings = this.utilitySettings();
         const list = EVALS.filter(e => !ids || ids.includes(e.id));
+        const report = (results) => evalReport(results, { version: this.host.versions?.().extension, profile: status.profileName });
         const results = [];
+        const runsTotal = list.length * RUNS_PER_EVAL;
+        let runsDone = 0;
         for (const e of list) {
-            const abort = new AbortController();
-            this.utilityAbort = abort;
-            let r;
-            try {
-                r = await runUtilityCall({
-                    send: (messages, { signal }) => this.host.callUtility(status.profileId, messages, { signal, maxTokens: UTILITY_REQUEST.maxTokens, temperature: UTILITY_REQUEST.temperature, reasoningEffort: UTILITY_REQUEST.reasoningEffort }),
-                    messages: e.messages,
-                    timeoutMs: settings.timeoutSec * 1000,
-                    retries: settings.retries,
-                    signal: abort.signal,
-                });
-            } finally {
-                if (this.utilityAbort === abort) this.utilityAbort = null;
+            const runs = [];
+            for (let n = 0; n < RUNS_PER_EVAL; n++) {
+                const abort = new AbortController();
+                this.utilityAbort = abort;
+                let r;
+                try {
+                    r = await runUtilityCall({
+                        send: (messages, { signal }) => this.host.callUtility(status.profileId, messages, { signal, maxTokens: UTILITY_REQUEST.maxTokens, temperature: UTILITY_REQUEST.temperature, reasoningEffort: UTILITY_REQUEST.reasoningEffort }),
+                        messages: e.messages,
+                        timeoutMs: settings.timeoutSec * 1000,
+                        retries: settings.retries,
+                        signal: abort.signal,
+                    });
+                } finally {
+                    if (this.utilityAbort === abort) this.utilityAbort = null;
+                }
+                if (r.outcome === 'stopped') return { ok: false, why: 'Stopped.', passed: results.filter(x => x.pass).length, total: results.length, results, report: report(results), rule: PASS_RULE };
+                const score = r.outcome === 'ok' || r.outcome === 'unreadable'
+                    ? scoreReply(e.expected, r.text ?? JSON.stringify(r.patch ?? {}), { ownerBuilt: e.ownerBuilt ?? [], playerId: e.playerId ?? null })
+                    : { score: 0, pass: false, matched: [], missed: [], extra: [] };
+                runs.push({ reply: r.text ?? null, outcome: r.outcome, problems: r.problems, ms: r.ms, ...score });
+                runsDone++;
+                const finished = runs.length === RUNS_PER_EVAL ? evalResult(e, runs) : null;
+                if (finished) results.push(finished);
+                onProgress?.(runsDone, runsTotal, finished);
             }
-            if (r.outcome === 'stopped') return { ok: false, why: 'Stopped.', results, report: evalReport(results, { version: this.host.versions?.().extension, profile: status.profileName }) };
-            const score = r.outcome === 'ok' || r.outcome === 'unreadable'
-                ? scoreReply(e.expected, r.text ?? JSON.stringify(r.patch ?? {}), { ownerBuilt: e.ownerBuilt ?? [], playerId: e.playerId ?? null })
-                : { score: 0, pass: false, matched: [], missed: [], extra: [] };
-            const res = { id: e.id, covers: e.covers, title: e.title, expected: e.expected, reply: r.text ?? null, outcome: r.outcome, problems: r.problems, ms: r.ms, ...score };
-            results.push(res);
-            onProgress?.(results.length, list.length, res);
         }
-        const report = evalReport(results, { version: this.host.versions?.().extension, profile: status.profileName });
-        return { ok: true, passed: results.filter(r => r.pass).length, total: results.length, results, report };
+        return { ok: true, passed: results.filter(r => r.pass).length, total: results.length, results, report: report(results), rule: PASS_RULE };
     }
 
     /** Keep a call that stored nothing in this session's log (U-6). */
@@ -1787,7 +1797,7 @@ export class Engine {
         const others = Object.values(r.state.roster.characters).filter(c => c.madeFrom !== 'persona').map(c => {
             const st = statusOf(r.state, c, setting);
             const w = whereaboutsOf(r.state, c, { setting, library });
-            return { id: c.id, name: c.name, present: roster.includes(c.id), status: st.word, statusSrc: st.src, cause: st.cause, whereabouts: w.place, whereaboutsHow: w.how, position: r.state.scene.positions?.[c.id] ?? null, intensity: r.state.scene.intensity?.[c.id] ?? (inUse && roster.includes(c.id) ? 'calm' : null), tier: tierOf(c), member: Boolean(r.state.group?.members?.some(m => m.id === c.id)) };
+            return { id: c.id, name: c.name, present: roster.includes(c.id), status: st.word, statusSrc: st.src, cause: st.cause, whereabouts: w.place, whereaboutsHow: w.how, intensity: r.state.scene.intensity?.[c.id] ?? (inUse && roster.includes(c.id) ? 'calm' : null), tier: tierOf(c), member: Boolean(r.state.group?.members?.some(m => m.id === c.id)) };
         });
         return { inUse, place, roster, statuses: statusWords(setting), others };
     }
