@@ -577,7 +577,7 @@ export const sceneModule = {
         whereabouts: { prompt: PRESENCE_PROMPTS.whereabouts, read: readWhereabouts, order: 20 },
         present: { prompt: PRESENCE_PROMPTS.present, read: readPresent, order: 30, always: true },
         positions: { prompt: PRESENCE_PROMPTS.positions, read: readPositions, order: 40 },
-        intensity: { prompt: PRESENCE_PROMPTS.intensity, read: readIntensity, order: 40 },
+        intensity: { prompt: PRESENCE_PROMPTS.intensity, read: readIntensity, order: 40, always: true },
         extras: { prompt: EXTRAS_PROMPT, read: readExtras, order: 60 },
     },
     version: 1,

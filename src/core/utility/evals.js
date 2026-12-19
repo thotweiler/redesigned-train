@@ -82,7 +82,9 @@ export function items(patch, { ownerBuilt = [], playerId = null } = {}) {
     const origin = (p, x) => (x.origin !== undefined ? [`${p} origin=${norm(x.origin)}`] : []);
     for (const id of Array.isArray(patch.present) ? patch.present : []) if (norm(id) !== norm(playerId)) out.push(`present ${norm(id)}`);
     for (const x of list(patch.positions)) out.push(`position ${norm(x.id)}=${norm(x.zone)}`);
-    for (const x of list(patch.intensity)) out.push(`intensity ${norm(x.id)}=${norm(x.intensity)}`);
+    // US-8 (decided 2026-12-19): only stirred and intense are reported; a "calm" item means the same as
+    // leaving the character out, so it is not scored.
+    for (const x of list(patch.intensity)) if (norm(x.intensity) !== 'calm') out.push(`intensity ${norm(x.id)}=${norm(x.intensity)}`);
     for (const x of list(patch.status)) out.push(`status ${norm(x.characterId)}=${norm(x.status)}`, ...origin(`status ${norm(x.characterId)}`, x));
     for (const x of list(patch.whereabouts)) out.push(`whereabouts ${norm(x.characterId)}`, ...origin(`whereabouts ${norm(x.characterId)}`, x));
     for (const x of list(patch.updates)) {

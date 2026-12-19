@@ -30,7 +30,7 @@ const STATUS_DEFINITIONS = 'active: can be in scenes. away: elsewhere by choice.
 export const PRESENCE_PROMPTS = Object.freeze({
     present: '"present": ["<character id>", ...] the full list of characters in the scene after the player\'s new message: the player\'s character and everyone from the character list who is physically there and can see or hear the scene. Report it every time. People who are not in the character list yet are never in it (they are extras or requests).',
     positions: '"positions": [{"id": "<character id>", "zone": "<zone>"}] only for a present character whose place the text states outright: within arm\'s reach of a named character, apart from everyone, or hidden. Leave out a character whose place the text does not state, and leave "positions" out when the player\'s character is alone. Zones: near-<character id>: within arm\'s reach of that character. across-room: in the current space, beyond arm\'s reach of everyone named. out-of-sight: in the current space, hidden from the others.',
-    intensity: '"intensity": [{"id": "<character id>", "intensity": "<word>"}] for each present character, the player\'s character included; calm when the text shows no strong feeling. Words: calm: ordinary feeling. stirred: clearly moved (upset, excited, angry). intense: overwhelmed (rage, panic, elation).',
+    intensity: '"intensity": [{"id": "<character id>", "intensity": "<word>"}] only for a present character whose words or actions in the text show a strong feeling; leave out everyone else, who counts as calm (ordinary feeling). Words: stirred: clearly moved (upset, excited, angry). intense: overwhelmed (rage, panic, elation).',
     status: `"status": [{"characterId": "<id>", "status": "<status>", "cause": "<what happened, one sentence>", "origin": "user" or "narrator"}] when a character's status changes. Statuses: ${STATUS_DEFINITIONS}`,
     whereabouts: '"whereabouts": [{"characterId": "<id>", "place": "<a library space id, a region id, or a few lowercase words such as at work>", "origin": "user" or "narrator"}] when the text says where a character who is not in the scene is or is going.',
     names: '"names": [{"characterId": "<id>", "name": "<the name>", "origin": "user" or "narrator"}] when the text gives a name to a character listed as "no name yet".',
@@ -277,11 +277,16 @@ export function readPositions(value, ctx) {
     return res;
 }
 
-/** US-8: how strongly each present character feels now. */
+/**
+ * US-8: how strongly each present character feels now. Only stirred and intense are listed; a present
+ * character left out is calm (decided 2026-12-19), so every patch replaces the turn's feelings, and a
+ * patch with no list means everyone is calm. A reported "calm" is the same as leaving the character out.
+ */
 export function readIntensity(value, ctx) {
     const res = { changes: [], notes: [] };
     const note = (level, text) => res.notes.push({ level, text });
-    if (!Array.isArray(value)) { note('warn', 'Intensity: the utility call sent something other than a list, so it was left out.'); return res; }
+    if (value === undefined || value === null) value = [];
+    if (!Array.isArray(value)) { note('warn', 'Intensity: the utility call sent something other than a list, so the feelings did not change.'); return res; }
     const chars = ctx.state.roster.characters;
     const out = {};
     value.forEach((item, i) => {
@@ -289,9 +294,10 @@ export function readIntensity(value, ctx) {
         if (!isPlainObject(item) || typeof item.id !== 'string' || !chars[item.id]) { note('warn', `${tag} doesn't name a character id of this chat, so it was left out.`); return; }
         const w = lower(item.intensity);
         if (!INTENSITY_WORDS.includes(w)) { note('warn', `${tag}: "${String(item.intensity ?? '').slice(0, 30)}" isn't calm, stirred or intense, so ${charName(ctx, item.id)}'s was left out.`); return; }
-        out[item.id] = w;
+        if (w !== 'calm') out[item.id] = w;
     });
-    if (!Object.keys(out).length) return res;
+    const before = ctx.state.scene?.intensity ?? {};
+    if (!Object.keys(out).length && !Object.keys(before).length) return res;
     res.changes.push({ module: 'scene', type: 'intensity.set', origin: 'reading', data: { intensity: out } });
     return res;
 }
@@ -490,15 +496,17 @@ export const SCENE_CHANGES = {
         validate(data, ctx) {
             if (!isPlainObject(data?.intensity)) return { ok: false, reason: 'No intensity.' };
             const out = {};
-            for (const [id, w] of Object.entries(data.intensity)) if (ctx.state.roster.characters[id] && INTENSITY_WORDS.includes(w)) out[id] = w;
-            return Object.keys(out).length ? { ok: true, data: { intensity: out } } : { ok: false, reason: 'None of those characters is in this chat.' };
+            for (const [id, w] of Object.entries(data.intensity)) if (ctx.state.roster.characters[id] && INTENSITY_WORDS.includes(w) && w !== 'calm') out[id] = w;
+            return { ok: true, data: { intensity: out } };
         },
         apply(slice, data) {
             slice.intensity = { ...data.intensity };
             return slice;
         },
         describe(data, ctx) {
-            return `Feelings: ${Object.entries(data.intensity).map(([id, w]) => `${ctx.state.roster.characters[id]?.name ?? id} ${w}`).join('; ')}.`;
+            const list = Object.entries(data.intensity);
+            if (!list.length) return 'Feelings: everyone calm.';
+            return `Feelings: ${list.map(([id, w]) => `${ctx.state.roster.characters[id]?.name ?? id} ${w}`).join('; ')}; everyone else calm.`;
         },
     },
     // US-9, P-5, U-8b: a status change. Dead stays dead: only a hand change brings a dead character back.

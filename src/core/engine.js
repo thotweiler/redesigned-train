@@ -1787,7 +1787,7 @@ export class Engine {
         const others = Object.values(r.state.roster.characters).filter(c => c.madeFrom !== 'persona').map(c => {
             const st = statusOf(r.state, c, setting);
             const w = whereaboutsOf(r.state, c, { setting, library });
-            return { id: c.id, name: c.name, present: roster.includes(c.id), status: st.word, statusSrc: st.src, cause: st.cause, whereabouts: w.place, whereaboutsHow: w.how, position: r.state.scene.positions?.[c.id] ?? null, intensity: r.state.scene.intensity?.[c.id] ?? null, tier: tierOf(c), member: Boolean(r.state.group?.members?.some(m => m.id === c.id)) };
+            return { id: c.id, name: c.name, present: roster.includes(c.id), status: st.word, statusSrc: st.src, cause: st.cause, whereabouts: w.place, whereaboutsHow: w.how, position: r.state.scene.positions?.[c.id] ?? null, intensity: r.state.scene.intensity?.[c.id] ?? (inUse && roster.includes(c.id) ? 'calm' : null), tier: tierOf(c), member: Boolean(r.state.group?.members?.some(m => m.id === c.id)) };
         });
         return { inUse, place, roster, statuses: statusWords(setting), others };
     }
