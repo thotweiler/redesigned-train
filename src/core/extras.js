@@ -8,7 +8,7 @@
 import { isPlainObject, makeId } from './util.js';
 import { freeTextProblems } from './profile-keys.js';
 
-export const EXTRAS_PROMPT = '"extras": [{"name": "<name>", "oneLine": "<who they are, one sentence of 15 words or fewer>", "present": true or false, "unnamed": true}] for each new person a narrator reply introduced who is not in the character list. Use the name the story gives; when it gives none, use a short description such as "the bartender" and add "unnamed": true. A listed character with "no name yet" who is given a name is not new: report the name in "names", never here. "present": whether they are still in the scene after the player\'s new message.';
+export const EXTRAS_PROMPT = '"extras": [{"name": "<name>", "oneLine": "<who they are, one sentence of 15 words or fewer>", "present": true or false, "unnamed": true}] for each new person a narrator reply introduced who is not in the character list. Use the name the story gives; when it gives none, use a short description such as "the bartender" and add "unnamed": true. A listed character with "no name yet" who is given a name is not new: report the name in "names", never here. "present": whether they are still in the scene after the player\'s new message. People the player\'s new message brings in are never here: they are a request, or they become extras when a narrator reply writes them.';
 
 /** Words in a free-text slot (U-14: 15 or fewer). */
 export function wordCount(text) {
