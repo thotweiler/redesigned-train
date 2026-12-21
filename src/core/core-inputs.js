@@ -12,7 +12,7 @@ import { applyDerivations } from './setting/derive.js';
 /** F-19b, in the order the author's guide lists them. */
 export const CHARACTER_CORE_INPUTS = Object.freeze(['height or length', 'weight', 'per-character variation', 'body plan', 'body features', 'outfit items', 'movement override', 'emitters', 'conditions', 'status', 'tier', 'values']);
 /** F-19a (status arrives with Phase 3, SP-15c, and is not read before then). */
-export const SPACE_CORE_INPUTS = Object.freeze(['floor length', 'floor width', 'ceiling height', 'openings', 'built-for size class', 'surfaces', 'ventilation', 'sightline blockers', 'light', 'accommodations', 'fixed objects', 'region']);
+export const SPACE_CORE_INPUTS = Object.freeze(['floor length', 'floor width', 'ceiling height', 'openings', 'built-for size class', 'surfaces', 'ventilation', 'sightline blockers', 'light', 'accommodations', 'fixed objects', 'region', 'status']);
 
 /** Tier when a profile names none: major (REQUIREMENTS.md PR-2c). Rolled characters start major; invented extras are extras. */
 export const DEFAULT_TIER = Object.freeze({ 'hand-written': 'major', rolled: 'major', invented: 'extra' });

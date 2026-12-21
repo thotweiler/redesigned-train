@@ -13,6 +13,8 @@
 //   improvised: { <key>: { key, name, firstAt, spaceKind, builtFor, ownerId, pick, region, regionHow, status, space } }
 //   byReply:    { <reply index>: { location, status, ref, region, regionHow } }
 //   needsBuild: [{ at, key, name, spaceKind, builtFor, ownerId, ownerWeight, pick, region }]   for the engine
+//   spaceChanges: [...]  in-story and hand changes to spaces (src/core/spaces/changes.js, SP-15a), laid over
+//               the library spaces and improvised spaces here, so every view of a space in this chat has them
 // }
 // current = { status: 'none'|'space'|'waiting'|'building', at, carried, location, ref, space, region,
 //             regionHow: 'space'|'named'|'previous'|'default', how, waitingFor }
@@ -22,6 +24,7 @@
 import { characterCoreInputs } from '../core-inputs.js';
 import { resolveSpaceData } from '../setting/editions.js';
 import { locate, placeIndex, splitLocation } from './locate.js';
+import { changesBySpace, withChanges } from './changes.js';
 
 export const KEY_SPACE = 'story_engine_space';
 export const SPACE_RECORD_VERSION = 1;
@@ -94,10 +97,12 @@ export function deriveSpaces({ chat, replies, setting, library, slice, character
         if (at !== undefined) reportFor.set(at, r);
     }
     // Library spaces follow the setting file's renames; a removed region or space kind is parked.
+    // SP-15a: this chat's changes to a space are laid over its copy here; the library itself never changes.
+    const byRef = changesBySpace(slice?.spaceChanges);
     const lib = {};
     for (const [id, sp] of Object.entries(library ?? {})) {
         const r = resolveSpaceData(sp, setting);
-        lib[id] = r.data;
+        lib[id] = withChanges(r.data, byRef.get(`library:${id}`));
     }
     const index = placeIndex(setting, lib);
     const improvised = new Map();
@@ -174,7 +179,8 @@ export function deriveSpaces({ chat, replies, setting, library, slice, character
                     imp.reason = `it is built for its owner, but ${characters?.[ownerId]?.name ?? 'the owner'}'s weight is unknown`;
                 } else if (sameBuild(rec, imp, chat[at])) {
                     imp.status = 'built';
-                    imp.space = { ...structuredClone(rec.space), id: `improvised:${imp.key}`, name: imp.name, aliases: [], region, made: 'improvised', firstAt: at };
+                    imp.space = withChanges({ ...structuredClone(rec.space), id: `improvised:${imp.key}`, name: imp.name, aliases: [], region, made: 'improvised', firstAt: at }, byRef.get(`improvised:${imp.key}`));
+                    imp.region = imp.space.region ?? region;
                 } else {
                     needsBuild.push({ at, key: imp.key, name: imp.name, spaceKind, builtFor, ownerId, ownerWeight, pick: imp.pick, region });
                 }
@@ -189,7 +195,7 @@ export function deriveSpaces({ chat, replies, setting, library, slice, character
                         : `"${location}" is a new place: "${where.kindWord}" makes it ${kindName(spaceKind)}.`;
                 entry = imp.status === 'waiting'
                     ? { status: 'waiting', ref: { type: 'improvised', key: imp.key }, key: imp.key, name: imp.name, region, regionHow, how: `${how} It can't be built: ${imp.reason}. Pick a space kind for it in the panel.` }
-                    : { status: imp.status === 'built' ? 'space' : 'building', ref: { type: 'improvised', key: imp.key }, region, regionHow, how };
+                    : { status: imp.status === 'built' ? 'space' : 'building', ref: { type: 'improvised', key: imp.key }, region: imp.region, regionHow, how };
                 if (imp.status === 'waiting') { improvised.delete(imp.key); seen.clear(); }
             }
         }
@@ -205,8 +211,13 @@ export function deriveSpaces({ chat, replies, setting, library, slice, character
 
     const imps = {};
     for (const [k, v] of improvised) imps[k] = v;
+    // A change naming a place this chat has never been changes nothing; the log says so.
+    for (const [k, list] of byRef) {
+        const known = k.startsWith('library:') ? Boolean(lib[k.slice('library:'.length)]) : improvised.has(k.slice('improvised:'.length));
+        if (!known) for (const c of list) log.push({ kind: 'space', level: 'warn', at: c.at, text: `The change to ${c.name}'s ${c.label} (message #${c.at}) names a place this chat has not been, so it changes nothing.` });
+    }
     return {
-        slice: { picks, reports, current, region: current.region ?? null, improvised: imps, byReply, needsBuild },
+        slice: { picks, reports, current, region: current.region ?? null, improvised: imps, byReply, needsBuild, spaceChanges: slice?.spaceChanges ?? [] },
         log,
     };
 }

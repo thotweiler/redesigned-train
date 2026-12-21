@@ -22,7 +22,7 @@ export const UTILITY_RULES = [
     'Rules:',
     '- Every id (characters, character kinds, request groups, encounter group kinds, places, regions) comes from the lists below. Name characters by their id. Trait values are the words the text uses, not words from the lists.',
     '- Leave out every field that has nothing to report.',
-    '- Never give a number for anything tracked; a count of people is fine.',
+    '- Never give a number for anything tracked; a count of people, a time skip\'s minutes and a size the text states are fine.',
     '- Free text is one sentence of 15 words or fewer, with no pronoun (he, she, they, him, her, them, his, hers, their: repeat the name instead) and no hedge word (maybe, perhaps, probably, possibly, somewhat, seems, might).',
     '- The player marks out-of-character text with "OOC"; everything else the player writes is in the story.',
     '- "origin" is "user" when the player\'s new message states the change, "narrator" when a narrator reply states it.',
@@ -75,12 +75,15 @@ export function utilityLists(registry, enabled, ctx) {
             }),
         });
     }
-    const mods = new Set(builtFields(registry, enabled).map(f => f.module));
+    const built = builtFields(registry, enabled);
+    const mods = new Set(built.map(f => f.module));
+    // Each module's lists may depend on which of its fields are built and on (ctx.fields).
+    const fields = new Set(built.map(f => f.field));
     for (const id of mods) {
         const mod = registry.get(id);
         if (typeof mod.utilityLists !== 'function') continue;
         try {
-            for (const s of mod.utilityLists(ctx) ?? []) if (s?.lines?.length) sections.push(s);
+            for (const s of mod.utilityLists({ ...ctx, fields }) ?? []) if (s?.lines?.length) sections.push(s);
         } catch (e) {
             sections.push({ title: `${mod.name ?? id}: list unavailable`, lines: [{ text: String(e.message ?? e) }] });
         }

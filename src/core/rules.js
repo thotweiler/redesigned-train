@@ -19,10 +19,18 @@ import { DEFAULT_FIELD_RULES, mergeFieldRules } from './fields.js';
  */
 export function makeRules({ state, snapshots = {}, castRules = null, chatRules = null }) {
     const base = mergeFieldRules(mergeFieldRules(DEFAULT_FIELD_RULES, castRules), chatRules);
+    // Most characters have no rules of their own, so their rules depend only on their cast's: worked out once
+    // per cast rules object (rules are never changed in place, so a shared result is safe).
+    const byCast = new Map();
     const rulesFor = (charId) => {
         const c = state?.roster?.characters?.[charId];
         if (!c) return base;
         const fromCast = (c.castRef?.hash && snapshots[c.castRef.hash]?.rules) || castRules;
+        if (!c.rules?.fields || !Object.keys(c.rules.fields).length) {
+            const key = fromCast ?? null;
+            if (!byCast.has(key)) byCast.set(key, mergeFieldRules(mergeFieldRules(DEFAULT_FIELD_RULES, fromCast), chatRules));
+            return byCast.get(key);
+        }
         let r = mergeFieldRules(DEFAULT_FIELD_RULES, fromCast);
         if (c.rules?.fields && Object.keys(c.rules.fields).length) r = mergeFieldRules(r, { fields: c.rules.fields });
         return mergeFieldRules(r, chatRules);

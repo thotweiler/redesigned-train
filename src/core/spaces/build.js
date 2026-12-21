@@ -11,7 +11,7 @@
 // { id, name, aliases, spaceKind, region, owner, hidden, outdoor, made: 'library'|'improvised',
 //   builtFor: size class id | 'owner', builtForWeight (lb), scale: { ratio, lengths, loads },
 //   core: { floorLength, floorWidth, ceilingHeight, openings, surfaces, ventilation, light,
-//           sightlineBlockers, fixedObjects, accommodations },
+//           sightlineBlockers, fixedObjects, accommodations, status },   status: intact|damaged|destroyed (SP-15c)
 //   how: { <core input>: 'given'|'rolled'|'derived'|'default' }, derived: [text],
 //   open: { field: value }, openHow: { field: 'given'|'rolled'|'fixed' }, emitters: [] }
 
@@ -91,6 +91,7 @@ function scaleNumbers(v, s, written) {
 const CORE_LABEL = {
     floorLength: 'floor length', floorWidth: 'floor width', ceilingHeight: 'ceiling height', openings: 'openings', surfaces: 'surfaces',
     ventilation: 'ventilation', light: 'light', sightlineBlockers: 'sightline blockers', fixedObjects: 'fixed objects', accommodations: 'accommodations',
+    status: 'status',
 };
 
 /**
@@ -109,7 +110,7 @@ export function buildFromKind({ kind, setting, builtFor, ownerWeight = null, rng
     const scale = buildScale(kind, setting, builtFor, ownerWeight);
     if (!scale.ok) return { ok: false, reason: scale.reason };
     const g = given.core ?? {};
-    const written = new Set(Object.keys(g).filter(k => g[k] !== undefined && g[k] !== null && k !== 'builtFor' && k !== 'accommodations'));
+    const written = new Set(Object.keys(g).filter(k => g[k] !== undefined && g[k] !== null && k !== 'builtFor' && k !== 'accommodations' && k !== 'status'));
     // Open fields: written ones kept, rolled ones rolled (F-23): the space kind's, then the setting's.
     const open = rollOpenFields({ ...(setting?.spaceFields ?? {}), ...(kind.fields ?? {}) }, rng, given.open ?? {});
     const rolled = rollKindNumbers(kind, rng);
@@ -132,6 +133,9 @@ export function buildFromKind({ kind, setting, builtFor, ownerWeight = null, rng
     const acc = Array.isArray(g.accommodations) ? g.accommodations : kind.core.accommodations;
     core.accommodations = [...new Set([...(acc ?? []), ...(setting?.rules?.defaultAccommodations ?? [])])];
     how.accommodations = Array.isArray(g.accommodations) ? 'given' : 'default';
+    // SP-15c: a space is intact unless its profile says otherwise.
+    core.status = g.status ?? 'intact';
+    how.status = g.status ? 'given' : 'default';
     return {
         ok: true,
         space: {
@@ -206,6 +210,7 @@ export function fillSpaceProfile(data, setting, rng, ownerWeightOf = () => null)
         sightlineBlockers: structuredClone(c.sightlineBlockers ?? []),
         fixedObjects: structuredClone(c.fixedObjects ?? []),
         accommodations: [...new Set([...(c.accommodations ?? []), ...(setting?.rules?.defaultAccommodations ?? [])])],
+        status: c.status ?? 'intact',
     };
     const how = {};
     for (const [k, label] of Object.entries(CORE_LABEL)) how[label] = c[k] !== undefined && c[k] !== null ? 'given' : 'default';

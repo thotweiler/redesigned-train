@@ -74,6 +74,9 @@ async function init() {
     // Editing a message from you that holds a utility patch runs the call again for it (S-4b).
     eventSource.on(eventTypes.MESSAGE_EDITED, (mesId) => engine.onMessageEdited(Number(mesId)));
     eventSource.on(eventTypes.GENERATION_ENDED, () => engine.onGenerationEnded());
+    // Remembered facts (P-6d): before each World Info scan, take out the tagged entries about characters who
+    // are neither present nor named, and places that aren't the current space (docs/sillytavern-notes.md §18, §21).
+    if (eventTypes.WORLDINFO_ENTRIES_LOADED) eventSource.on(eventTypes.WORLDINFO_ENTRIES_LOADED, (lists) => { engine.gateLore(lists); });
     // Stop: cancel the utility call if it is running (U-1g), then tidy up like any ended generation.
     eventSource.on(eventTypes.GENERATION_STOPPED, () => { engine.stopUtility(); engine.onGenerationEnded(); });
     // Everything else is just "something changed": rebuild from the chat (notes §5).

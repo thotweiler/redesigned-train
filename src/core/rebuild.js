@@ -13,6 +13,8 @@ import { makeRules } from './rules.js';
 import { editionNotes, resolveProfile, resolveSpaceData } from './setting/editions.js';
 import { builtInSetting } from './setting/load.js';
 import { deriveSpaces } from './spaces/resolve.js';
+import { timeSkipSpans } from './time-skip.js';
+import { placeOfLocation } from './flags.js';
 import { groupMembers, linkMembers, memberCharacter } from './group.js';
 
 /**
@@ -76,6 +78,8 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
         deferred = [];
     };
     const seenTurns = new Map();
+    // The replies each turn read, as indexes now (for time skips, US-16).
+    const readByTurn = new Map();
     // Turns whose whole patch is dropped: a utility patch whose message was edited (S-10b). Rolls made
     // for them are dropped too.
     const droppedTurns = new Map();
@@ -93,6 +97,7 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
                     // turn names one.
                     const covers = Array.isArray(turn.read.covers) ? turn.read.covers
                         : (turn.read.replyTag ? [{ tag: turn.read.replyTag, print: turn.read.replyPrint }] : []);
+                    readByTurn.set(turn.id, covers.map(cv => tags.get(cv.tag)).filter(r => r !== undefined));
                     for (const cv of covers) {
                         const r = tags.get(cv.tag);
                         if (r === undefined) {
@@ -160,6 +165,41 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
         if (c.module === 'core' && c.type === 'revert' && typeof c.data?.target === 'string') reverted.set(c.data.target, c.id);
     }
 
+    // What the contradiction flags (P-10a) look up about the reply a patch read: its in-world time and place.
+    // Worked out only when a patch reports what it observed, so a chat without one pays nothing.
+    let preClock = null;
+    const lookups = {
+        library: library ?? {},
+        replyFor(turn, at) {
+            const read = readByTurn.get(turn);
+            if (read?.length) return Math.max(...read);
+            for (let k = Math.min(at, chat.length) - 1; k >= 0; k--) if (isReply(chat[k])) return k;
+            return null;
+        },
+        clock() {
+            if (!preClock) {
+                const reps = [];
+                chat.forEach((m, i) => { if (isReply(m) && i !== skipReply) reps.push({ index: i, reading: hudReadingFor(m, hudFormat) }); });
+                preClock = deriveClock(reps, world);
+            }
+            return preClock;
+        },
+        clockAt(r) {
+            let best = null;
+            for (const [k, v] of Object.entries(lookups.clock().byReply)) if (Number(k) <= r && (!best || Number(k) > best.at)) best = v;
+            return best;
+        },
+        placeAt(r) {
+            for (let k = r; k >= 0; k--) {
+                if (!isReply(chat[k]) || k === skipReply) continue;
+                const reading = hudReadingFor(chat[k], hudFormat);
+                const loc = reading?.found && reading?.ok ? String(reading.values?.location ?? '').trim() : '';
+                if (loc) return placeOfLocation(loc, { setting: world, library: library ?? {} });
+            }
+            return null;
+        },
+    };
+
     // Pass 2: apply.
     for (const q of queue) {
         const c = q.change;
@@ -193,7 +233,7 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
             log.push({ ...base, status: 'rejected', level: 'warn', text: `Unknown change type "${c.type}" for ${mod.name ?? mod.id}.` });
             continue;
         }
-        const ctx = { state, rules, rulesFor, turn: q.turn, at: q.at, registry, cast, setting: world, changeId: c.id ?? null, snapshots: header.snapshots, origin: c.origin ?? null };
+        const ctx = { state, rules, rulesFor, turn: q.turn, at: q.at, registry, cast, setting: world, changeId: c.id ?? null, snapshots: header.snapshots, origin: c.origin ?? null, lookups };
         let v;
         try {
             v = ct.validate(c.data, ctx);
@@ -250,7 +290,15 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
 
     // The in-world clock (ST-7, P-7a, P-9): each reply's point in in-world time, from its stored HUD
     // reading and the setting's calendar. Derived here, so swipes, edits and deletes roll it back.
-    state.clock = deriveClock(replies, world);
+    // A time skip the utility call reported (US-16, P-8) lets the HUD jump it covers: the reply its turn
+    // read, or the reply answering the player's message (the first reply after it that is read for the time).
+    const answering = (u) => {
+        const next = replies.find(r => r.index > u);
+        if (!next) return -1;
+        for (let k = u + 1; k < next.index; k++) if (isUserMessage(chat[k])) return -1;
+        return next.index;
+    };
+    state.clock = deriveClock(replies, world, { skipSpans: timeSkipSpans(state.core?.timeSkips, readByTurn, answering) });
     log.push(...state.clock.log);
     delete state.clock.log;
 
@@ -261,6 +309,13 @@ export function rebuild({ chat, meta, registry, persona = null, pendingRollSet =
         const sp = deriveSpaces({ chat, replies, setting: world, library: library ?? {}, slice: state.setting, characters: state.roster.characters });
         state.setting = sp.slice;
         log.push(...sp.log);
+    }
+
+    // Contradiction flags (P-10a, P-10b): each one in the log at the message whose patch raised it.
+    const choices = state.core?.flagChoices ?? {};
+    for (const f of state.core?.flags ?? []) {
+        const ch = choices[f.id];
+        log.push({ kind: 'flag', level: ch ? 'info' : 'warn', at: f.at, turn: f.turn, flagId: f.id, text: `Contradiction flag: ${f.text}${ch ? (ch.choice === 'update' ? ' You updated the state.' : ' You kept the state.') : ` Open: ${f.choices.includes('update') ? '"update the state" or "keep the state"' : '"keep the state"'} in the panel.`}` });
     }
 
     return { state, log, changeIndex, turnInfo, rules, rulesFor, hudReadings };

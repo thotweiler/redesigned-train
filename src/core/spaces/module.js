@@ -4,8 +4,8 @@
 // improvised spaces, and your space kind picks. Everything but the picks is derived on each rebuild
 // from the HUD readings and the builds stored on replies (src/core/spaces/resolve.js), so swipes,
 // edits and deletes roll it back. Later phases keep their setting state here too (S-11: region
-// controllers, stances, known-by lists, fronts). In-story changes to spaces (`spaceChanges`, US-31)
-// arrive with Phase 3.
+// controllers, stances, known-by lists, fronts). In-story changes to spaces (`spaceChanges`, US-31,
+// v0.5.13) are stored here and laid over each space on rebuild (src/core/spaces/changes.js).
 //
 // Reports from the utility call (Phase 3, src/core/spaces/report.js): 'space.reported' and
 // 'region.reported', stored on the player's message and kept in `reports` by message index.
@@ -17,6 +17,7 @@
 import { characterCoreInputs } from '../core-inputs.js';
 import { isPlainObject } from '../util.js';
 import { readRegion, readSpace, REPORT_CHANGES, SPACE_PROMPTS, spacesLists } from './report.js';
+import { readSpaceChanges, SPACE_CHANGE_TYPES, SPACE_CHANGES_PROMPT } from './changes.js';
 
 export function initialSettingState() {
     return {
@@ -27,6 +28,7 @@ export function initialSettingState() {
         improvised: {},
         byReply: {},
         needsBuild: [],
+        spaceChanges: [],
     };
 }
 
@@ -42,10 +44,13 @@ export const spacesModule = {
     turnFields: {
         space: { prompt: SPACE_PROMPTS.space, read: readSpace },
         region: { prompt: SPACE_PROMPTS.region, read: readRegion },
+        // SP-15a to SP-15c (v0.5.13): in-story changes to a place, words only (src/core/spaces/changes.js).
+        spaceChanges: { prompt: SPACE_CHANGES_PROMPT, read: readSpaceChanges },
     },
     utilityLists: (ctx) => spacesLists(ctx),
     changes: {
         ...REPORT_CHANGES,
+        ...SPACE_CHANGE_TYPES,
         'kind.picked': {
             validate(data, ctx) {
                 if (!isPlainObject(data) || typeof data.key !== 'string' || !data.key) return { ok: false, reason: 'No place was named.' };

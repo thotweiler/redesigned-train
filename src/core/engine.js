@@ -51,7 +51,7 @@ import { fingerprint, makeId } from './util.js';
 import { stripTagsForPrompt } from './display.js';
 import { CastStore, settingFileName } from './cast/store.js';
 import { builtInSetting, loadSetting, SETTING_FORMAT } from './setting/load.js';
-import { compareSettings } from './setting/editions.js';
+import { compareSettings, resolveSpaceData } from './setting/editions.js';
 import { checkProfilesAgainst, characterProfileId, profileDiff, readProfilesFile } from './profiles.js';
 import { NO_HEADER, profilesFileKey } from './files.js';
 import { featureStatus } from './features.js';
@@ -64,6 +64,8 @@ import { setSpaceBuild, stripSpaceBuild, SPACE_RECORD_VERSION } from './spaces/r
 import { buildFromKind, effectiveSpace, fillSpaceProfile, spaceOutputs } from './spaces/build.js';
 import { exportLibrary, libraryFileName, librarySettingId, parseLibrary, serializeLibrary, uniqueSpaceId } from './spaces/library.js';
 import { placeKey } from './spaces/locate.js';
+import { changesBySpace, checkSpaceChange, SPACE_CHANGE_FIELDS, withChanges } from './spaces/changes.js';
+import { gateLoreEntries, removeTaggedEntries } from './lore-gate.js';
 import { characterCoreInputs, DEFAULT_TIER } from './core-inputs.js';
 import { formatValue, parseMeasurement } from './fields.js';
 import { MADE_FROM_LABEL } from './roster.js';
@@ -1452,6 +1454,7 @@ export class Engine {
         put('sightline blockers', c.sightlineBlockers?.length ? box(c.sightlineBlockers) : 'none');
         put('fixed objects', c.fixedObjects?.length ? box(c.fixedObjects) : 'none');
         put('accommodations', c.accommodations?.length ? c.accommodations.map(id => setting.rules.accommodations[id]?.name ?? id).join(', ') : 'none');
+        put('status', c.status ?? 'intact');
         const sizeName = space.builtFor === 'owner' ? `its owner (${n(space.builtForWeight)} lb)` : `${setting.rules.sizeClasses[space.builtFor]?.name ?? space.builtFor} (${n(space.builtForWeight)} lb)`;
         lines.push({ label: 'built for', value: sizeName, how: space.scale ? 'given' : how('built-for size class') });
         lines.push({ label: 'region', value: setting.regions[space.region]?.name ?? space.region ?? 'none', how: 'given' });
@@ -1472,6 +1475,8 @@ export class Engine {
                 : null,
             derived: space.derived ?? [],
             open: Object.entries(space.open ?? {}).map(([k, v]) => ({ field: k.replace(/_/g, ' '), value: v, how: space.openHow?.[k] ?? 'given' })),
+            // SP-15a: this chat's changes to the space, oldest first.
+            changed: (space.changed ?? []).map(c => ({ ...c, text: `${c.field}: ${c.value}${c.byHand ? ' (yours)' : ''}, message #${c.at}${c.cause ? `: ${c.cause}` : ''}` })),
         };
     }
 
@@ -1494,6 +1499,8 @@ export class Engine {
             space: this.describeSpace(cur.space),
             canPick: cur.status === 'waiting' || cur.ref?.type === 'improvised',
             canSave: cur.ref?.type === 'improvised' && Boolean(cur.space),
+            // SP-15e: a library space this chat changed can replace its library copy, only when you click.
+            canSaveChanges: cur.ref?.type === 'library' && Boolean(cur.space?.changed?.length),
             pick: imp?.pick ? { spaceKind: imp.spaceKind, builtFor: imp.builtFor, ownerId: imp.ownerId } : null,
         };
     }
@@ -1613,6 +1620,60 @@ export class Engine {
         return { ok: true, id, name, file: this.library.file };
     }
 
+    /**
+     * "Save to setting" on a library space this chat changed (SP-15e): its library copy becomes the
+     * changed space. Only when you ask; a change in the story never reaches the library by itself.
+     */
+    async saveSpaceChangesToLibrary(libraryId) {
+        const r = this.last ?? this.refresh();
+        if (!this.library.loaded || this.library.settingId !== this.currentLibraryId()) await this.loadLibrary();
+        const was = this.library.spaces[libraryId];
+        if (!was) return { ok: false, reason: `"${libraryId}" isn't a library space of this setting.` };
+        if (this.library.readOnly) return { ok: false, reason: this.library.problems.join(' ') };
+        // The chat's view of the space: the library copy with this chat's changes laid over it.
+        const list = changesBySpace(r.state.setting?.spaceChanges).get(`library:${libraryId}`);
+        const changed = list?.length ? withChanges(resolveSpaceData(was, this.settingNow()).data, list) : null;
+        if (!changed?.changed?.length) return { ok: false, reason: `This chat hasn't changed ${was.name}, so there is nothing to save.` };
+        const { changed: _list, ...space } = structuredClone(changed);
+        this.library.spaces[libraryId] = { ...space, id: libraryId, made: 'library', how: Object.fromEntries(Object.entries(space.how ?? {}).map(([k, v]) => [k, v === 'changed' ? 'given' : v])), openHow: Object.fromEntries(Object.entries(space.openHow ?? {}).map(([k, v]) => [k, v === 'changed' ? 'given' : v])) };
+        try {
+            await this.writeLibrary();
+        } catch (e) {
+            this.library.spaces[libraryId] = was;
+            return { ok: false, reason: `The library file couldn't be saved: ${e.message ?? e}` };
+        }
+        await this.inject();
+        return { ok: true, id: libraryId, name: was.name, file: this.library.file };
+    }
+
+    /**
+     * Change one field of a space by hand (SP-15a to SP-15d): any core input, status included, or an open
+     * field, written the way a [story-engine space] block writes it ("floor length: 24 ft", "status:
+     * damaged"). One hand change on your latest message; undo takes it back. `spaceId` is a library space
+     * id or name, or the name of a place this chat improvised; with none, the current space.
+     * @param {{ spaceId?: string, field: string, value: string, cause?: string }} change
+     */
+    async changeSpace({ spaceId = null, field, value, cause = null }) {
+        const r = this.last ?? this.refresh();
+        const cur = r.state.setting?.current;
+        let id = spaceId;
+        if (!id) {
+            if (cur?.ref?.type === 'library') id = cur.ref.id;
+            else if (cur?.ref?.type === 'improvised') id = `improvised:${cur.ref.key}`;
+            else return { ok: false, reason: 'There is no current space to change.' };
+        }
+        const ctx = { state: r.state, setting: this.settingNow(), library: this.libraryNow() };
+        const c = checkSpaceChange({ spaceId: id, field, value, cause }, ctx, { byHand: true });
+        if (!c.ok) return { ok: false, reason: c.reason };
+        if (c.causeNote) return { ok: false, reason: `The ${c.causeNote.replace(/^the cause was left out: /, 'cause was refused: ')}.` };
+        return this.handEdit({ module: 'spaces', type: 'space.changed', data: c.data });
+    }
+
+    /** The fields a space change can name, besides a space's own open fields (SP-15a). */
+    spaceChangeFields() {
+        return [...SPACE_CHANGE_FIELDS];
+    }
+
     /** The library as a profiles file (SP-14d). */
     exportLibraryText() {
         const lib = this.libraryNow();
@@ -1642,6 +1703,9 @@ export class Engine {
             } : null,
             elapsedByReply: Object.fromEntries(Object.entries(c.byReply).map(([i, e]) => [i, e.elapsed])),
             problems: c.problems.map(p => ({ at: p.at, text: p.text })),
+            // Time skips the utility call or the API reported (US-16): the player's message each is stored
+            // on, its minutes, and the reply whose HUD jump it covers (null until that reply is written).
+            skips: (c.skips ?? []).map(s => ({ at: s.at, minutes: s.minutes, text: formatDuration(s.minutes), reply: s.reply, changeId: s.changeId })),
         };
     }
 
@@ -1755,6 +1819,82 @@ export class Engine {
     /** Set who is present besides the player's character, all at once (P-1b, P-1d). */
     async setRoster(ids) {
         return this.handEdit({ module: 'scene', type: 'present.set', data: { present: Array.isArray(ids) ? ids : [] } });
+    }
+
+    /**
+     * The contradiction flags (P-10a, P-10b): open ones first, then the ones you answered. Each has its text,
+     * the message whose patch raised it, and the choices it offers ("update", "keep"; a dead character's flag
+     * offers only "keep", with a note that revival is a hand change).
+     */
+    flagsNow() {
+        const r = this.last ?? this.refresh();
+        const choices = r.state.core?.flagChoices ?? {};
+        const all = (r.state.core?.flags ?? []).map(f => ({
+            id: f.id, kind: f.kind, at: f.at, reply: f.reply, charId: f.charId, name: r.state.roster.characters[f.charId]?.name ?? f.charId,
+            text: f.text, note: f.note ?? null, choices: [...f.choices], chosen: choices[f.id]?.choice ?? null,
+        }));
+        return [...all.filter(f => !f.chosen), ...all.filter(f => f.chosen)];
+    }
+
+    /**
+     * Answer a contradiction flag (P-10b): "update" changes the state to what the text showed (someone who
+     * acted or arrived becomes present, someone in two places is here, a stated size becomes the size, with
+     * source "you"); "keep" changes nothing. Both are hand changes on your latest message; undo takes them back.
+     */
+    async resolveFlag(flagId, choice) {
+        const r = this.last ?? this.refresh();
+        const f = (r.state.core?.flags ?? []).find(x => x.id === flagId);
+        if (!f) return { ok: false, reason: 'There is no such flag in this chat.' };
+        if ((r.state.core?.flagChoices ?? {})[flagId]) return { ok: false, reason: 'You already answered this flag.' };
+        if (!f.choices.includes(choice)) return { ok: false, reason: f.note ?? `"${choice}" isn't offered for this flag: ${f.choices.join(' or ')}.` };
+        const changes = [{ module: 'core', type: 'flag.resolved', data: { flagId, choice } }];
+        if (choice === 'update') {
+            const c = r.state.roster.characters[f.charId];
+            const setting = this.settingNow();
+            if (f.kind === 'size') {
+                const m = parseMeasurement(f.stated.value);
+                changes.push({ module: 'roster', type: 'field.set', data: { char: f.charId, field: f.stated.trait, value: m ? m.value : f.stated.value, ...(m ? { unit: m.unit, metric: m.metric, metricUnit: m.metricUnit } : {}) } });
+            } else {
+                if (c && statusOf(r.state, c, setting).core !== 'active') changes.push({ module: 'scene', type: 'status.set', data: { char: f.charId, status: 'active', cause: null } });
+                if (!(r.state.scene.present ?? []).includes(f.charId)) changes.push({ module: 'scene', type: 'present.join', data: { ids: [f.charId] } });
+                if (f.kind === 'two-places' && r.state.scene.whereabouts?.[f.charId]) changes.push({ module: 'scene', type: 'whereabouts.set', data: { char: f.charId, place: null } });
+            }
+        }
+        const res = await this.handChanges(changes);
+        const ids = res?.ids ?? [];
+        const log = this.last?.log ?? [];
+        const bad = ids.map(id => log.find(e => e.kind === 'change' && e.changeId === id)).filter(e => e?.status === 'rejected');
+        if (bad.length) {
+            for (const id of ids) await this.removeHandChange(id);
+            return { ok: false, reason: bad.map(e => e.reason).join(' ') };
+        }
+        return { ok: true, ids };
+    }
+
+    /**
+     * The lorebook gate for remembered facts (P-6d, P-6e): called with SillyTavern's WORLDINFO_ENTRIES_LOADED
+     * payload, before the scan. Takes out, in place, each tagged entry whose characters are neither present nor
+     * named and whose place isn't the current space; leaves every other entry alone. Never makes one fire.
+     * When anything goes wrong it fails closed: every entry it would have looked at is taken out.
+     * @param {{ globalLore?: object[], characterLore?: object[], chatLore?: object[], personaLore?: object[] }} lists
+     */
+    gateLore(lists) {
+        let chatId = null;
+        try {
+            chatId = this.host.getChatId?.() ?? null;
+            const r = this.refresh();
+            const res = gateLoreEntries(lists, { state: r.state, chat: this.host.getChat(), chatId, setting: this.settingNow(), library: this.libraryNow() });
+            this.lastGate = { passed: res.passed, removed: res.removed, notes: res.notes, failed: null };
+        } catch (e) {
+            const removed = removeTaggedEntries(lists, chatId);
+            this.lastGate = { passed: [], removed, notes: [], failed: `The lorebook gate failed (${e.message ?? e}), so every tagged entry was taken out.` };
+        }
+        return this.lastGate;
+    }
+
+    /** What the lorebook gate did at the last World Info load, or null before the first one. */
+    loreGateNow() {
+        return this.lastGate ?? null;
     }
 
     /** Set a character's status by hand (P-5: the only way to bring a dead character back). */
@@ -1884,6 +2024,10 @@ export class Engine {
         lines.push(`Current space: ${sn.status === 'space' ? `${sn.name} (${sn.ref?.type})` : sn.status}${sn.region ? ` | region ${sn.region.name} (${sn.region.how})` : ''}${sn.location ? ` | Location "${sn.location}"` : ''}`);
         const ck = this.clock();
         lines.push(`In-world clock: ${ck.now ? `${ck.now.text}${ck.now.carried ? ' (carried)' : ''}, ${ck.now.season ?? 'no season'}, ${ck.now.timeOfDay ?? 'no time of day'}` : '(no HUD yet)'} | time problems: ${ck.problems.length}`);
+        const fl = this.flagsNow();
+        lines.push(`Contradiction flags: ${fl.filter(f => !f.chosen).length} open, ${fl.filter(f => f.chosen).length} answered`);
+        const g = this.loreGateNow();
+        lines.push(`Lorebook gate (last World Info load): ${g ? `${g.passed.length} tagged entr${g.passed.length === 1 ? 'y' : 'ies'} passed, ${g.removed.length} taken out${g.failed ? ` (${g.failed})` : ''}` : 'no load yet'}`);
         lines.push(`Chat: ${this.host.getChatId() ?? '(unknown)'} | messages: ${chat.length} | last reply: #${lastReplyIndex(chat)}`);
         lines.push(`Injection: ${this.lastInjection.tokens} tokens (cap ${this.host.getSettings().tokenCap}), ${this.lastInjection.kept.length} lines kept, ${this.lastInjection.dropped.length} left out`);
         lines.push('');

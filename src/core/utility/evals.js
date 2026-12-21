@@ -9,12 +9,14 @@
 // An item is one id or word the patch states, found by flattening the patch below (items()). Free text
 // (an extra's one line, a place's name) is not scored. A place's built-for value is scored as code uses it
 // (SP-7c): for a space kind built for its owner, a place with an owner and no "builtFor" counts as "owner".
+// Scene mode and "observed" (v0.5.13) are scored only in an eval whose expected output has them.
 //
 // Each eval is sent 3 times and each run is scored alone: a run passes at 90% or more, and an eval passes
 // when at least 2 of its 3 runs pass (U-17b, decided 2026-12-19). When an eval fails, the run writes a
 // failure report the player can copy for the builder.
 
 import { readPatchText } from './parse.js';
+import { lengthFt, parseMeasurement, weightLb } from '../fields.js';
 
 export const PASS_SCORE = 0.9;
 /** U-17b (decided 2026-12-19): how many times each eval is sent, and how many of those runs must pass. */
@@ -59,7 +61,7 @@ function specificsItems(prefix, specifics) {
  * or encounter group kind and its place among requests of that kind, so two requests can be told apart.
  * @returns {string[]}
  */
-export function items(patch, { ownerBuilt = [], playerId = null } = {}) {
+export function items(patch, { ownerBuilt = [], playerId = null, scored = [] } = {}) {
     const out = [];
     if (!isObj(patch)) return out;
     const seen = new Map();
@@ -123,8 +125,36 @@ export function items(patch, { ownerBuilt = [], playerId = null } = {}) {
     }
     for (const x of list(patch.movementMode)) out.push(`movement mode ${norm(x.characterId)}=${norm(x.mode)}`);
     for (const x of list(patch.names)) out.push(`name ${norm(x.characterId)}=${norm(x.name)}`, ...origin(`name ${norm(x.characterId)}`, x));
+    // v0.5.13: a time skip's minutes and each space change (its cause is free text) are scored in every eval.
+    if (isObj(patch.timeSkip)) out.push(`time skip minutes=${Number(patch.timeSkip.minutes)}`);
+    // A library space is named by id or by name, as code reads it, so "room-214" and "Room 214" match.
+    const place = (v) => norm(v).replace(/['’]/g, '').replace(/-/g, ' ');
+    for (const x of list(patch.spaceChanges)) out.push(`space change ${place(x.spaceId)} ${norm(x.field)}=${value(x.value)}`);
+    // Scene mode and what the text shows ("observed") are scored only in an eval whose expected output has
+    // them (`scored`): the earlier evals were written before the call reported them.
+    if (scored.includes('sceneMode') && patch.sceneMode !== undefined) out.push(`scene mode=${norm(patch.sceneMode)}`);
+    if (scored.includes('observed') && isObj(patch.observed)) {
+        const o = patch.observed;
+        for (const id of Array.isArray(o.acted) ? o.acted : []) if (norm(id) !== norm(playerId)) out.push(`acted ${norm(id)}`);
+        for (const a of list(o.arrived)) {
+            const p = `arrived ${norm(a.id)}`;
+            const reason = norm(a.reason || 'none');
+            // Where the reason is given is scored only when there is one (P-10a).
+            out.push(p, `${p} reason=${reason}`, ...(reason !== 'none' ? origin(p, a) : []));
+        }
+        for (const x of list(o.statedSizes)) {
+            const trait = norm(x.trait);
+            const m = parseMeasurement(String(x.value ?? ''));
+            const amount = m ? (trait === 'weight' ? weightLb(m) : lengthFt(m)) : null;
+            out.push(`stated size ${norm(x.characterId)} ${trait}=${amount === null ? norm(x.value) : Math.round(amount * 10) / 10}`);
+        }
+    }
     return out;
 }
+
+/** The fields an eval scores only when its expected output has them (v0.5.13). */
+export const SCORED_WHEN_EXPECTED = Object.freeze(['sceneMode', 'observed']);
+const scoredFor = (expected) => SCORED_WHEN_EXPECTED.filter(f => isObj(expected) && Object.hasOwn(expected, f));
 
 /** A stated trait value as scored: lowercase, without a leading "a", "an" or "the". */
 const value = (v) => norm(v).replace(/^(?:a|an|the) /, '');
@@ -135,8 +165,9 @@ const value = (v) => norm(v).replace(/^(?:a|an|the) /, '');
  * @returns {{ score, pass, matched: string[], missed: string[], extra: string[] }}
  */
 export function scorePatch(expected, reported, { ownerBuilt = [], playerId = null } = {}) {
-    const want = items(expected, { ownerBuilt, playerId });
-    const got = items(reported, { ownerBuilt, playerId });
+    const scored = scoredFor(expected);
+    const want = items(expected, { ownerBuilt, playerId, scored });
+    const got = items(reported, { ownerBuilt, playerId, scored });
     const left = [...got];
     const matched = [];
     const missed = [];
@@ -158,7 +189,7 @@ export function scorePatch(expected, reported, { ownerBuilt = [], playerId = nul
 export function scoreReply(expected, text, { ownerBuilt = [], playerId = null } = {}) {
     const parsed = readPatchText(text);
     if (!parsed.ok) {
-        const want = items(expected, { ownerBuilt, playerId });
+        const want = items(expected, { ownerBuilt, playerId, scored: scoredFor(expected) });
         return { score: 0, pass: false, matched: [], missed: want, extra: [], unreadable: parsed.why };
     }
     return scorePatch(expected, parsed.patch, { ownerBuilt, playerId });

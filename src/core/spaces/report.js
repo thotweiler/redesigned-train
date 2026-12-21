@@ -50,6 +50,13 @@ export function spacesLists(ctx) {
     if (cur?.location) {
         const name = cur.space?.name ?? cur.location;
         out.push({ title: 'Current space', lines: [{ text: `${name}${cur.region ? `, ${s?.regions?.[cur.region]?.name ?? cur.region}` : ''}` }] });
+        // spaceChanges (SP-15b): the current space's word fields and their values now, so the call can name one.
+        if (cur.space && ctx.fields?.has?.('spaceChanges')) {
+            const c = cur.space.core ?? {};
+            const words = [`status: ${c.status ?? 'intact'}`, `light: ${c.light ?? 'normal'}`, `ventilation: ${c.ventilation ?? 'normal'}`];
+            for (const [k, v] of Object.entries(cur.space.open ?? {})) if (v !== null && v !== undefined && String(v) !== '' && !/\d/.test(String(v))) words.push(`${k.replace(/_/g, ' ')}: ${v}`);
+            out.push({ title: 'Fields of the current space (field: value now)', lines: [{ text: words.join('; ') }] });
+        }
     }
     return out;
 }

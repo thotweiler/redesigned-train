@@ -194,6 +194,7 @@ export function spaceBlockCoreInputs(data, setting) {
         if (setting && !setting.regions[data.region]) add('error', `region "${data.region}" isn't a region of the setting (${Object.keys(setting.regions).join(', ')}).`);
         put('region', data.region, 'given');
     } else put('region', setting?.defaultRegion ?? null, 'default', 'the setting\'s default region');
+    put('status', core.status ?? 'intact', core.status ? 'given' : 'default');
     if (data.hidden && setting && !setting.builtIn && !setting.secrets[data.hidden]) add('error', `hidden "${data.hidden}" isn't a secret in the setting file.`);
     const types = new Set([...CORE_EMITTER_TYPES, ...Object.keys(setting?.senses?.emitterTypes ?? {})]);
     for (const e of data.emitters ?? []) if (!types.has(e.type)) add('error', `emits ${e.type}: "${e.type}" isn't an emitter type (${[...types].join(', ')}).`);

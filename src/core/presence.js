@@ -19,6 +19,7 @@ import { isPlainObject } from './util.js';
 import { namedIn } from './display.js';
 import { MINUTES_PER_DAY } from './clock.js';
 import { normalizePlace } from './spaces/locate.js';
+import { heldBy } from './flags.js';
 
 /** Intensity words (5.3). */
 export const INTENSITY_WORDS = Object.freeze(['calm', 'stirred', 'intense']);
@@ -153,16 +154,18 @@ export function scheduleTookOver(schedule, timesOfDay, from, to) {
  * else the schedule's place for the time of day now; else the profile's whereabouts; else unknown.
  * @returns {{ place: string|null, how: 'reported'|'schedule'|'profile'|'unknown', ref?: object }}
  */
-export function whereaboutsOf(state, c, { setting = null, library = {} } = {}) {
+export function whereaboutsOf(state, c, { setting = null, library = {}, clock = null, now: at = undefined } = {}) {
     if (!c) return { place: null, how: 'unknown' };
     const rep = state?.scene?.whereabouts?.[c.id];
     const schedule = c.profile?.schedule ?? null;
-    const now = state?.clock?.now ?? null;
+    // `clock` and `now` let a check ask where a character was at an earlier reply (contradiction flags, P-10a).
+    const clk = clock ?? state?.clock;
+    const now = at !== undefined ? at : (state?.clock?.now ?? null);
     const timesOfDay = setting?.rules?.timesOfDay ?? {};
     if (rep && rep.place) {
-        const from = clockAt(state?.clock, rep.at ?? -1);
+        const from = clockAt(clk, rep.at ?? -1);
         const expired = schedule && Object.keys(schedule).length && now ? scheduleTookOver(schedule, timesOfDay, from, now.abs) : false;
-        if (!expired) return { place: placeName(rep, setting, library), how: 'reported', src: rep.src };
+        if (!expired) return { place: placeName(rep, setting, library), how: 'reported', src: rep.src, ref: rep.ref ?? null };
     }
     const tod = now?.timeOfDay ?? null;
     if (schedule && tod && schedule[tod]) return { place: schedule[tod], how: 'schedule' };
@@ -381,7 +384,15 @@ export const SCENE_CHANGES = {
         validate(data, ctx) {
             if (!Array.isArray(data?.present)) return { ok: false, reason: 'No list of present characters.' };
             const { ids, notes } = checkIds(data.present, ctx);
-            return { ok: true, data: { present: ids, ...(data.why ? { why: data.why } : {}) }, notes };
+            // P-10b: while a contradiction flag is open, the flagged character stays out of the scene.
+            const was = new Set(ctx.state.scene.present ?? []);
+            const kept = ctx.origin === 'hand' ? ids : ids.filter(id => {
+                if (was.has(id) || !heldBy(ctx.state, id, 'present')) return true;
+                const n = ctx.state.roster.characters[id]?.name ?? id;
+                notes.push(`${n} stays out of the scene while the contradiction flag about ${n} is open.`);
+                return false;
+            });
+            return { ok: true, data: { present: kept, ...(data.why ? { why: data.why } : {}) }, notes };
         },
         apply(slice, data, ctx) {
             slice.present = [...data.present];
@@ -489,6 +500,7 @@ export const SCENE_CHANGES = {
             if (!c) return { ok: false, reason: `There is no character with id ${data?.char}.` };
             if (c.madeFrom === 'persona') return { ok: false, reason: `${c.name} is the player's character, who is always where the scene is.` };
             if (tierOf(c) === 'extra') return { ok: false, reason: `${c.name} is an extra, and extras have no whereabouts. Promote ${c.name} to track them.` };
+            if (ctx.origin !== 'hand' && heldBy(ctx.state, c.id, 'whereabouts')) return { ok: false, reason: `${c.name}'s whereabouts stay as they were while a contradiction flag about ${c.name} is open.` };
             const src = ctx.origin === 'hand' ? 'you' : (data.src === 'you' ? 'you' : 'story');
             if (data.place === null) return { ok: true, data: { char: c.id, place: null, ref: null, src } };
             if (!data.ref) {

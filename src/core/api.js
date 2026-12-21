@@ -12,7 +12,7 @@ export const ENGINE_API = Object.freeze({
     'rolling': ['requestMenu', 'queueRequest', 'removeQueued', 'queued', 'tryRoll', 'reroll', 'updateToCurrentCast'],
     'characters and profiles': ['characterViews', 'characterView', 'editTrait', 'setCharacterRule', 'deriveFor', 'loadProfiles', 'pendingProfileDiffs', 'applyProfileUpdate', 'keepProfile', 'addTestCharacter'],
     'files': ['castInfo', 'castFileList', 'importCast', 'removeCast', 'chooseCast', 'settingInfo', 'settingFileList', 'importSetting', 'removeSetting', 'chooseSetting'],
-    'spaces and the library': ['spaceNow', 'describeSpace', 'spaceKindList', 'sizeClassList', 'ownerChoices', 'pickSpaceKind', 'improvisedSpaces', 'librarySpaces', 'saveSpaceToLibrary', 'exportLibraryText'],
+    'spaces and the library': ['spaceNow', 'describeSpace', 'spaceKindList', 'sizeClassList', 'ownerChoices', 'pickSpaceKind', 'improvisedSpaces', 'librarySpaces', 'saveSpaceToLibrary', 'exportLibraryText', 'changeSpace', 'spaceChangeFields', 'saveSpaceChangesToLibrary'],
     'in-world clock': ['clock'],
     // Phase 3 (v0.5.0): the utility call. queuePatch makes every change the call can make from
     // plain values, with no utility model (U-19).
@@ -20,6 +20,11 @@ export const ENGINE_API = Object.freeze({
     // Phase 3 (v0.5.5): who is where. Roster corrections, status and whereabouts by hand (P-1b, P-1d,
     // P-3, P-5, U-19), and the roster per reply for the character strip.
     'who is where': ['presenceNow', 'setPresent', 'setRoster', 'setStatus', 'setWhereabouts', 'rosterAt'],
+    // Phase 3 (v0.5.13): contradiction flags and your choice on each (P-10b, U-19).
+    'contradiction flags': ['flagsNow', 'resolveFlag'],
+    // Phase 3 (v0.5.13): the lorebook gate for remembered facts (P-6d). It takes entries out of what World
+    // Info loaded for one scan; it never writes to a lorebook.
+    'lorebook gate': ['gateLore', 'loreGateNow'],
 });
 
 /** Every API method name. */
@@ -48,6 +53,7 @@ export const FILE_CHANGING_ACTIONS = Object.freeze({
     loadProfiles: Object.freeze({ changes: ['create', 'edit'], file: 'profiles file (the setting\'s library)', what: 'adds a profiles file\'s space profiles to the setting\'s library' }),
     saveSpaceToLibrary: Object.freeze({ changes: ['create'], file: 'profiles file (the setting\'s library)', what: 'saves an improvised space to the setting\'s library as a space profile' }),
     exportLibraryText: Object.freeze({ changes: ['create'], file: 'profiles file', what: 'writes the setting\'s library as a profiles file' }),
+    saveSpaceChangesToLibrary: Object.freeze({ changes: ['edit'], file: 'profiles file (the setting\'s library)', what: 'replaces a library space with the copy this chat changed' }),
 });
 
 /** API methods that change no dice cast, setting file or profiles file: they read them, or change only the chat. */
@@ -57,8 +63,10 @@ export const NON_FILE_ACTIONS = Object.freeze([
     'requestMenu', 'queueRequest', 'removeQueued', 'queued', 'tryRoll', 'reroll', 'updateToCurrentCast',
     'characterViews', 'characterView', 'editTrait', 'setCharacterRule', 'deriveFor', 'pendingProfileDiffs', 'applyProfileUpdate', 'keepProfile', 'addTestCharacter',
     'castInfo', 'castFileList', 'chooseCast', 'settingInfo', 'settingFileList', 'chooseSetting',
-    'spaceNow', 'describeSpace', 'spaceKindList', 'sizeClassList', 'ownerChoices', 'pickSpaceKind', 'improvisedSpaces', 'librarySpaces',
+    'spaceNow', 'describeSpace', 'spaceKindList', 'sizeClassList', 'ownerChoices', 'pickSpaceKind', 'improvisedSpaces', 'librarySpaces', 'changeSpace', 'spaceChangeFields',
     'clock',
     'utilityStatus', 'utilityProfiles', 'setUtilityProfile', 'utilitySettings', 'setUtilitySettings', 'stopUtility', 'queuePatch', 'evalList', 'runEvals',
     'presenceNow', 'setPresent', 'setRoster', 'setStatus', 'setWhereabouts', 'rosterAt',
+    'flagsNow', 'resolveFlag',
+    'gateLore', 'loreGateNow',
 ]);

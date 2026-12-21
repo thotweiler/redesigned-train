@@ -100,6 +100,7 @@ export function exportLibrary(settingId, spaces, settingName = '') {
         if (c.sightlineBlockers?.length) out.push(`sightline blockers: ${c.sightlineBlockers.map(b => `${b.name} ${ftv(b.width)} x ${ftv(b.height)}`).join('; ')}`);
         if (c.fixedObjects?.length) out.push(`fixed objects: ${c.fixedObjects.map(o => `${o.name} ${ftv(o.length)} x ${ftv(o.width)} x ${ftv(o.height)}`).join('; ')}`);
         if (c.accommodations?.length) out.push(`accommodations: ${c.accommodations.join(', ')}`);
+        if (c.status && c.status !== 'intact') out.push(`status: ${c.status}`);
         for (const e of sp.emitters ?? []) {
             out.push(`emits ${e.type}${e.object ? ` (${e.object})` : ''}: strength ${e.strength}, indoor ${ftv(e.indoor)}, outdoor ${ftv(e.outdoor)}${e.moodScaled ? ', mood scaled' : ''}`);
         }

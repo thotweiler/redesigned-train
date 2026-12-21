@@ -474,6 +474,40 @@ export function createPanel(engine, display = null) {
         if (r.ok) testName.value = '';
     } }, 'Add');
 
+    // --- Contradiction flags (v0.5.13) ------------------------------------------------------------
+    // A reply that disagrees with the state (P-10a): "update the state" or "keep the state" (P-10b).
+    const flagBox = el('div', { class: 'se-flags', id: 'story_engine_flags' });
+    const renderFlags = () => {
+        const flags = engine.flagsNow();
+        const open = flags.filter(f => !f.chosen);
+        flagBox.replaceChildren(
+            el('div', { class: open.length ? 'se-warn' : 'se-dim', text: open.length ? `${open.length} open contradiction flag${open.length === 1 ? '' : 's'}:` : 'No open contradiction flags.' }),
+            ...flags.map(f => el('div', { class: `se-flag${f.chosen ? ' se-dim' : ''}`, 'data-flag': f.id },
+                el('div', { text: `${f.chosen ? (f.chosen === 'update' ? '✓ updated: ' : '✓ kept: ') : '⚠ '}${f.text}` }),
+                f.note && !f.chosen ? el('div', { class: 'se-dim', text: f.note }) : null,
+                f.chosen ? null : el('div', { class: 'se-row' },
+                    ...f.choices.map(ch => el('div', { class: `menu_button se-flag-${ch}`, onclick: async () => {
+                        const res = await engine.resolveFlag(f.id, ch);
+                        toast(res.ok ? 'success' : 'warning', res.ok ? (ch === 'update' ? 'State updated. Undo it in the log if you change your mind.' : 'State kept. Swipe or edit the reply if it should change.') : `Not done. ${res.reason ?? ''}`.trim());
+                    } }, ch === 'update' ? 'Update the state' : 'Keep the state'))))));
+    };
+
+    // --- Lorebook gate (v0.5.13) ---------------------------------------------------------------
+    // What the gate did to tagged lorebook entries at the last World Info load (P-6d, P-6e).
+    const gateBox = el('div', { class: 'se-gate', id: 'story_engine_lore_gate' });
+    const renderGate = () => {
+        const g = engine.loreGateNow();
+        if (!g) { gateBox.replaceChildren(el('div', { class: 'se-dim', text: 'No World Info load yet in this session. Entries with [with:] or [at:] in the title, and MemoryBooks memories of this chat, are checked at each one.' })); return; }
+        // replaceChildren() would write a null as the text "null", so leave out the parts that aren't there.
+        gateBox.replaceChildren(...[
+            g.failed ? el('div', { class: 'se-warn', text: g.failed }) : null,
+            el('div', { class: 'se-dim', text: `Last World Info load: ${g.passed.length} tagged entr${g.passed.length === 1 ? 'y' : 'ies'} let through, ${g.removed.length} taken out.` }),
+            ...g.passed.map(x => el('div', { class: 'se-gate-passed', text: `✓ ${x.title} (${x.world ?? 'lorebook'}): ${x.why}` })),
+            ...g.removed.map(x => el('div', { class: 'se-gate-removed se-dim', text: `✗ ${x.title} (${x.world ?? 'lorebook'})${x.why ? `: ${x.why}` : ''}` })),
+            ...g.notes.map(n => el('div', { class: 'se-warn', text: n })),
+        ].filter(Boolean));
+    };
+
     // --- Spaces (v0.4.1) -----------------------------------------------------------------------
     // The scene's space from the HUD Location (SP-3 to SP-5), a space kind pick (SP-4), Save to setting
     // (SP-8) and the setting's library (SP-14). Everything goes through the engine.
@@ -492,6 +526,23 @@ export function createPanel(engine, display = null) {
         const res = await engine.saveSpaceToLibrary(key);
         toast(res.ok ? 'success' : 'warning', res.ok ? `${res.name} saved to the setting's library (${res.file}). Every chat of this setting finds it.` : `Not saved. ${res.reason ?? ''}`.trim());
     } }, 'Save to setting');
+    // Change the current space by hand (SP-15a to SP-15d): any field, written as a space profile writes it.
+    const changeField = el('input', { class: 'text_pole', id: 'story_engine_space_change_field', placeholder: 'space field (status, light, floor length, an open field)', list: 'story_engine_space_change_fields' });
+    const changeFields = el('datalist', { id: 'story_engine_space_change_fields' });
+    const changeValue = el('input', { class: 'text_pole', id: 'story_engine_space_change_value', placeholder: 'the space\'s new value (damaged, dim, 24 ft)' });
+    const changeCause = el('input', { class: 'text_pole', id: 'story_engine_space_change_cause', placeholder: 'what changed the space (optional, 15 words or fewer)' });
+    const changeBtn = el('div', { class: 'menu_button', id: 'story_engine_space_change', onclick: async () => {
+        const res = await engine.changeSpace({ field: changeField.value, value: changeValue.value, cause: changeCause.value || null });
+        if (res.ok) { changeValue.value = ''; changeCause.value = ''; }
+        toast(res.ok ? 'success' : 'warning', res.ok ? 'Space changed in this chat. It is pinned to your latest message; undo it in the log.' : `Not changed. ${res.reason ?? ''}`.trim());
+    } }, 'Change this space');
+    const changeRow = el('div', { class: 'se-row se-space-change' }, changeField, changeFields, changeValue, changeCause, changeBtn);
+    const saveChangesBtn = el('div', { class: 'menu_button', id: 'story_engine_space_save_changes', onclick: async () => {
+        const id = saveChangesBtn.dataset.id;
+        if (!id) return;
+        const res = await engine.saveSpaceChangesToLibrary(id);
+        toast(res.ok ? 'success' : 'warning', res.ok ? `${res.name}'s library copy now has this chat's changes (${res.file}).` : `Not saved. ${res.reason ?? ''}`.trim());
+    } }, 'Save to setting (replace the library copy)');
     const improvisedBox = el('div', { class: 'se-improvised', id: 'story_engine_improvised' });
     const libraryBox = el('div', { class: 'se-library', id: 'story_engine_library' });
     const exportBtn = el('div', { class: 'menu_button', id: 'story_engine_library_export', onclick: () => {
@@ -509,7 +560,8 @@ export function createPanel(engine, display = null) {
         ...v.derived.map(d => el('div', { class: 'se-dim', text: `derived: ${d}` })),
         ...v.accommodations.map(a => el('div', { class: 'se-dim', text: `accommodation: ${a}` })),
         ...v.accommodationNotes.map(a => el('div', { class: 'se-warn', text: a })),
-        v.open.length ? el('div', { class: 'se-dim', text: `open fields: ${v.open.map(o => `${o.field} ${o.value}${o.how === 'rolled' ? ' 🎲' : ''}`).join(' · ')}` }) : null) : null);
+        v.open.length ? el('div', { class: 'se-dim', text: `open fields: ${v.open.map(o => `${o.field} ${o.value}${o.how === 'rolled' ? ' 🎲' : ''}`).join(' · ')}` }) : null,
+        ...(v.changed ?? []).map(c => el('div', { class: 'se-dim se-space-changed', text: `changed in this chat: ${c.text}` }))) : null);
     const renderSpaces = (here) => {
         const regionText = here.region ? ` · region ${here.region.name} (${{ space: 'the space\'s own', named: 'named in the Location', reported: 'from the utility call', previous: 'the previous space\'s', default: 'the default region' }[here.region.how] ?? here.region.how})` : '';
         const head = here.status === 'space'
@@ -517,9 +569,9 @@ export function createPanel(engine, display = null) {
             : here.status === 'waiting'
                 ? `Waiting for your pick: which space kind is "${here.location}"?${regionText}`
                 : here.status === 'building' ? `Building "${here.location}"…${regionText}` : 'No current space: no HUD yet.';
-        spaceBox.replaceChildren(el('div', { class: here.status === 'waiting' ? 'se-warn' : '' , text: head }),
+        spaceBox.replaceChildren(...[el('div', { class: here.status === 'waiting' ? 'se-warn' : '' , text: head }),
             here.how ? el('div', { class: 'se-dim', text: here.how }) : null,
-            spaceDetails(here.space));
+            spaceDetails(here.space)].filter(Boolean));
         // the pick form: for a place waiting for a pick, or to change an improvised place's space kind
         pickRow.style.display = here.canPick ? '' : 'none';
         if (here.canPick) {
@@ -538,6 +590,10 @@ export function createPanel(engine, display = null) {
         }
         saveSpaceBtn.style.display = here.canSave ? '' : 'none';
         saveSpaceBtn.dataset.key = here.canSave ? here.key : '';
+        changeRow.style.display = here.status === 'space' ? '' : 'none';
+        if (here.status === 'space') changeFields.replaceChildren(...[...engine.spaceChangeFields(), ...(here.space?.open ?? []).map(o => o.field)].map(f => el('option', { value: f })));
+        saveChangesBtn.style.display = here.canSaveChanges ? '' : 'none';
+        saveChangesBtn.dataset.id = here.canSaveChanges ? here.ref.id : '';
         const imps = engine.improvisedSpaces();
         improvisedBox.replaceChildren(el('div', { class: 'se-dim', text: imps.length ? `Improvised in this chat (${imps.length}):` : 'No improvised places in this chat yet.' }),
             ...imps.map(i => el('div', { class: 'se-improvised-item', 'data-key': i.key },
@@ -579,8 +635,10 @@ export function createPanel(engine, display = null) {
             askPreview,
             queueBox),
         section('Characters', charBox),
+        section('Contradiction flags', flagBox),
+        section('Lorebook gate (remembered facts)', gateBox),
         section('HUD (read from the narrator\'s replies)', hudBox),
-        section('Spaces', spaceBox, pickRow, saveSpaceBtn, improvisedBox, libraryBox, exportBtn),
+        section('Spaces', spaceBox, pickRow, saveSpaceBtn, changeRow, saveChangesBtn, improvisedBox, libraryBox, exportBtn),
         section('Edit a trait',
             el('div', { class: 'se-row' }, charSelect, fieldInput),
             el('div', { class: 'se-row' }, valueInput, modeSelect),
@@ -629,11 +687,11 @@ export function createPanel(engine, display = null) {
         const hud = r.state.hud;
         const clock = engine.clock();
         const here = engine.spaceNow();
-        status.replaceChildren(`${chars.length} character${chars.length === 1 ? '' : 's'} · ` +
+        status.replaceChildren(...[`${chars.length} character${chars.length === 1 ? '' : 's'} · ` +
             `${hud ? `${hud.date} - ${hud.time}` : 'no HUD yet'} · ` +
             `${here.status === 'space' ? here.name : here.status === 'waiting' ? 'space: waiting for your pick' : here.status === 'building' ? 'space: being built' : 'no space yet'} · ` +
             `injected ${inj.tokens}/${getSettings().tokenCap} tokens${inj.dropped.length ? `, ${inj.dropped.length} line(s) left out` : ''}`,
-        clock.problems.length ? el('span', { class: 'se-badge se-time-badge', id: 'story_engine_time_badge', text: ` ⚠ ${clock.problems.length} time problem${clock.problems.length === 1 ? '' : 's'}` }) : null);
+        clock.problems.length ? el('span', { class: 'se-badge se-time-badge', id: 'story_engine_time_badge', text: ` ⚠ ${clock.problems.length} time problem${clock.problems.length === 1 ? '' : 's'}` }) : null].filter(Boolean));
 
         // cast file
         const cc = engine.castInfo();
@@ -724,6 +782,8 @@ export function createPanel(engine, display = null) {
             : null,
         ...clock.problems.map(p => el('div', { class: 'se-problem se-warn se-time-problem', text: `⚠ ${p.text}` })));
         renderSpaces(here);
+        renderFlags();
+        renderGate();
 
         injectBox.textContent = inj.text || '(nothing)';
         const records = engine.injectionRecords();

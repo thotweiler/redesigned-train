@@ -6,13 +6,14 @@
 export const RESERVED_MODULES = Object.freeze({
     contact: 'Contact & senses (planned, after Phase 4b)',
     // Owners of utility-call patch fields not built yet (REQUIREMENTS.md U-13, 5.2).
-    continuity: 'Continuity ledger (Phase 3, v0.5.6)',
+    // The continuity ledger was retired before it was built (P-6a, 2026-12-21); the name stays reserved.
+    continuity: 'Continuity ledger (retired, never built)',
     items: 'Items (Phase 4a)',
     knowledge: 'Knowledge and secrets (Phase 4a)',
     relationships: 'Relationships (Phase 4c)',
-    plot: 'Plot (Phase 4d)',
     // "spaces" was reserved here until the Spaces module was built (v0.4.1); its per-turn field
-    // spaceChanges (Phase 3) stays reserved for it below.
+    // spaceChanges (Phase 3) stays reserved for it below. "plot" was reserved here until v0.5.13
+    // built its scene mode word (US-24); its other fields (Phase 4d) stay reserved for it below.
 });
 
 /**
@@ -37,15 +38,15 @@ export const PATCH_FIELDS = Object.freeze({
     changeEvents: Object.freeze({ us: 'US-12', owner: 'roster', built: '0.5.5' }),
     movementMode: Object.freeze({ us: 'US-13', owner: 'roster', built: '0.5.5' }),
     continuityFacts: Object.freeze({ us: 'US-14', owner: 'continuity', built: null }),
-    observed: Object.freeze({ us: 'US-15', owner: 'core', built: null }),
-    timeSkip: Object.freeze({ us: 'US-16', owner: 'core', built: null }),
+    observed: Object.freeze({ us: 'US-15', owner: 'core', built: '0.5.13' }),
+    timeSkip: Object.freeze({ us: 'US-16', owner: 'core', built: '0.5.13' }),
     items: Object.freeze({ us: 'US-17, US-18', owner: 'items', built: null }),
     conditions: Object.freeze({ us: 'US-19', owner: 'roster', built: null }),
     reveals: Object.freeze({ us: 'US-20', owner: 'knowledge', built: null }),
     interacting: Object.freeze({ us: 'US-21', owner: 'relationships', built: null }),
     relationships: Object.freeze({ us: 'US-22', owner: 'relationships', built: null }),
     links: Object.freeze({ us: 'US-23', owner: 'relationships', built: null }),
-    sceneMode: Object.freeze({ us: 'US-24', owner: 'plot', built: null }),
+    sceneMode: Object.freeze({ us: 'US-24', owner: 'plot', built: '0.5.13' }),
     threads: Object.freeze({ us: 'US-25', owner: 'plot', built: null }),
     pushReport: Object.freeze({ us: 'US-26', owner: 'plot', built: null }),
     proposedClocks: Object.freeze({ us: 'US-27', owner: 'plot', built: null }),
@@ -53,7 +54,7 @@ export const PATCH_FIELDS = Object.freeze({
     circumstance: Object.freeze({ us: 'US-29', owner: 'plot', built: null }),
     contact: Object.freeze({ us: 'US-30', owner: 'contact', built: null }),
     emissions: Object.freeze({ us: 'US-30', owner: 'contact', built: null }),
-    spaceChanges: Object.freeze({ us: 'US-31', owner: 'spaces', built: null }),
+    spaceChanges: Object.freeze({ us: 'US-31', owner: 'spaces', built: '0.5.13' }),
     searches: Object.freeze({ us: 'US-32', owner: 'items', built: null }),
     'observed.secretsUsed': Object.freeze({ us: 'US-33', owner: 'knowledge', built: null }),
     names: Object.freeze({ us: 'US-34', owner: 'scene', built: '0.5.5' }),

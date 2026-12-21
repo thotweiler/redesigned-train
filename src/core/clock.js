@@ -8,9 +8,10 @@
 //   its season from the calendar by date (P-7c; the HUD's own season words are stored, never used),
 //   and its time of day from the setting rules.
 // - A time problem (P-9) is a HUD time that moves backward, or more than one in-world day forward
-//   without a reported time skip. Time skips are reported by the utility call from Phase 3; until
-//   then there are none. A time problem is a log entry (kind "clock", timeProblem: true) and a
-//   panel badge.
+//   without a reported time skip. Time skips are reported by the utility call from Phase 3 (US-16,
+//   P-8): each reported skip covers the reply, among the ones its turn read and the one answering the
+//   player's message, whose HUD moved furthest forward, so the jump there is not a time problem. A
+//   time problem is a log entry (kind "clock", timeProblem: true) and a panel badge.
 //
 // Derived on every rebuild from the per-swipe HUD readings, so a swipe, edit or delete rolls the
 // clock back with them (ST-7: per swipe). Pure, no SillyTavern imports.
@@ -101,16 +102,22 @@ export function clockText(calendar, c) {
  * Walk the replies in chat order and work out the in-world clock.
  * @param {Array<{ index: number, reading: object }>} replies  narrator replies with their HUD readings
  * @param {object} setting  the chat's setting (a setting file or the built-in default setting)
- * @param {{ skips?: Map<number, number> }} [opts]  reported time skips by reply index (Phase 3)
- * @returns {{ now: object|null, byReply: Object<number, object>, problems: Array<{ at, text }>, log: object[] }}
- *   now: { fromMessage, carried, date, minute, day, abs, elapsed, season, timeOfDay, text }
+ * @param {object} [opts]
+ * @param {Map<number, number>} [opts.skips]  minutes skipped at a reply, by reply index
+ * @param {Array<{ at, minutes, candidates: number[], changeId? }>} [opts.skipSpans]  time skips the utility
+ *   call reported (US-16): each covers the candidate reply whose HUD moved furthest forward; a skip none of
+ *   whose candidates has a clocked HUD yet covers nothing (the reply answering the message isn't written)
+ * @returns {{ now: object|null, byReply: Object<number, object>, problems: Array<{ at, text }>, log: object[], skips: object[] }}
+ *   now: { fromMessage, carried, date, minute, day, abs, elapsed, season, timeOfDay, text, skip? }
+ *   skips: [{ at, minutes, reply, moved, changeId }] each reported skip and the reply it covers (or null)
  */
-export function deriveClock(replies, setting, { skips = new Map() } = {}) {
+export function deriveClock(replies, setting, { skips = new Map(), skipSpans = [] } = {}) {
     const calendar = setting.rules.calendar;
     const times = setting.rules.timesOfDay;
     const byReply = {};
     const problems = [];
     const log = [];
+    const entries = [];
     let prev = null;
     let now = null;
     for (const { index, reading } of replies) {
@@ -141,20 +148,47 @@ export function deriveClock(replies, setting, { skips = new Map() } = {}) {
             weekday: calendar.weekdays[weekdayOf(calendar, c.date)]?.name ?? null,
             dateText: `${calendar.months[c.date.month].name} ${c.date.day} ${c.date.year}`,
         };
-        if (prev && elapsed !== null) {
-            const skipped = skips.get(index) ?? 0;
-            let text = null;
-            if (elapsed < 0) text = `Time problem at reply #${index}: the HUD went back ${formatDuration(elapsed)}, from ${prev.text} (reply #${prev.at}) to ${entry.text}.`;
-            else if (elapsed - skipped > MINUTES_PER_DAY) text = `Time problem at reply #${index}: the HUD jumped ${formatDuration(elapsed)} forward with no reported time skip, from ${prev.text} (reply #${prev.at}) to ${entry.text}.`;
-            if (text) {
-                problems.push({ at: index, text });
-                log.push({ kind: 'clock', level: 'warn', at: index, timeProblem: true, text });
-                entry.timeProblem = true;
-            }
-        }
+        entries.push({ entry, prev });
         byReply[index] = entry;
         prev = entry;
-        now = { ...entry, fromMessage: index, carried: false };
+        now = { fromMessage: index, carried: false };
     }
-    return { now, byReply, problems, log };
+    // Each reported time skip covers the candidate reply whose HUD moved furthest forward, beyond the skips
+    // already covering it (US-16, P-8).
+    const skipped = new Map(skips);
+    const skipList = [];
+    for (const span of skipSpans) {
+        const clocked = (span.candidates ?? []).map(i => byReply[i]).filter(e => e && e.elapsed !== null);
+        if (!clocked.length) {
+            skipList.push({ at: span.at, minutes: span.minutes, reply: null, moved: null, changeId: span.changeId ?? null });
+            continue;
+        }
+        // The jump a reply still has after the skips that already cover it.
+        const open = (e) => e.elapsed - (skipped.get(e.at) ?? 0);
+        const best = clocked.reduce((a, b) => (open(b) > open(a) ? b : a));
+        skipped.set(best.at, (skipped.get(best.at) ?? 0) + span.minutes);
+        best.skip = { minutes: (best.skip?.minutes ?? 0) + span.minutes, reportedAt: span.at };
+        skipList.push({ at: span.at, minutes: span.minutes, reply: best.at, moved: best.elapsed, changeId: span.changeId ?? null });
+        if (best.elapsed < span.minutes - MINUTES_PER_DAY) {
+            log.push({ kind: 'clock', level: 'info', at: best.at, text: `The time skip of ${formatDuration(span.minutes)} reported at message #${span.at} is more than the HUD moved (${formatDuration(Math.max(0, best.elapsed))} by reply #${best.at}); the clock follows the HUD.` });
+        }
+    }
+    for (const { entry, prev: before } of entries) {
+        if (!before) continue;
+        const skip = skipped.get(entry.at) ?? 0;
+        let text = null;
+        if (entry.elapsed < 0) text = `Time problem at reply #${entry.at}: the HUD went back ${formatDuration(entry.elapsed)}, from ${before.text} (reply #${before.at}) to ${entry.text}.`;
+        else if (entry.elapsed - skip > MINUTES_PER_DAY) text = skip
+            ? `Time problem at reply #${entry.at}: the HUD jumped ${formatDuration(entry.elapsed)} forward, ${formatDuration(entry.elapsed - skip)} more than the reported time skip of ${formatDuration(skip)}, from ${before.text} (reply #${before.at}) to ${entry.text}.`
+            : `Time problem at reply #${entry.at}: the HUD jumped ${formatDuration(entry.elapsed)} forward with no reported time skip, from ${before.text} (reply #${before.at}) to ${entry.text}.`;
+        if (text) {
+            problems.push({ at: entry.at, text });
+            log.push({ kind: 'clock', level: 'warn', at: entry.at, timeProblem: true, text });
+            entry.timeProblem = true;
+        }
+    }
+    // The clock's log lines in chat order.
+    log.sort((a, b) => a.at - b.at);
+    if (now) now = { ...byReply[now.fromMessage], ...now };
+    return { now, byReply, problems, log, skips: skipList };
 }

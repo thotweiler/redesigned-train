@@ -21,6 +21,8 @@ export const ITEM_CONDITIONS = Object.freeze(['intact', 'damaged', 'lost', 'dest
 /** Ventilation and light words for spaces (F-19a). */
 export const VENTILATION = Object.freeze(['sealed', 'still', 'normal', 'strong', 'open air']);
 export const LIGHT = Object.freeze(['dark', 'dim', 'normal', 'bright']);
+/** A space's status (REQUIREMENTS.md SP-15c, F-19a): default intact. */
+export const SPACE_STATUSES = Object.freeze(['intact', 'damaged', 'destroyed']);
 /** The three core relationship tracks (RL-4). Slot tracks come from the setting file. */
 export const CORE_TRACKS = Object.freeze(['affection', 'trust', 'respect']);
 /** Fame words used when the setting file names none (F-5c). */
@@ -220,12 +222,22 @@ const CHARACTER_KEYS = [
         },
     },
     { key: 'cardKey', match: k => k === 'card_key', blocks: ['npc'], phase: '3', parse: v => v.trim() },
+    // P-13 (2026-12-21): the places a character lives, as the author typed them, separated by ";". Never
+    // taken from another character; "lives there" counts for an arrival only when one of them is the place now.
+    {
+        key: 'home', match: k => k === 'home', blocks: ['npc', 'persona'], phase: '3',
+        parse(v, add) {
+            const out = String(v).split(';').map(x => x.trim()).filter(Boolean);
+            if (!out.length) add('home: name at least one place, for example "home: room-214" or "home: Neighbor\'s Cabin".');
+            return out;
+        },
+    },
     { key: 'identity', match: k => k === 'identity', blocks: ['persona'], phase: '4a, 4d', parse: v => v.trim() },
     { key: 'fame', match: k => k === 'fame', blocks: ['persona'], phase: '4d', parse: v => v.trim().toLowerCase() },
 ];
 
 /** Every reserved character key as authors write it, for docs, the dice cast check and tests. */
-export const RESERVED_CHARACTER_KEYS = Object.freeze(['tier', 'faction', 'faction role', 'condition <id>', 'track speed', 'ladder', 'stage gates', 'movement', 'movement modes', 'movement mode', 'travel', 'emits <type>', 'known secrets', 'status', 'whereabouts', 'schedule', 'card key', 'identity', 'fame']);
+export const RESERVED_CHARACTER_KEYS = Object.freeze(['tier', 'faction', 'faction role', 'condition <id>', 'track speed', 'ladder', 'stage gates', 'movement', 'movement modes', 'movement mode', 'travel', 'emits <type>', 'known secrets', 'status', 'whereabouts', 'schedule', 'card key', 'home', 'identity', 'fame']);
 
 /** True when a dice cast trait name would collide with a reserved profile key. */
 export function isReservedTraitName(name) {
@@ -388,6 +400,12 @@ export function readSpaceKey(data, normKey, value, add) {
             return;
         }
         case 'accommodations': core.accommodations = list(value); return;
+        case 'status': {
+            const w = value.trim().toLowerCase();
+            if (!SPACE_STATUSES.includes(w)) return add(`status: "${value}" isn't one of ${SPACE_STATUSES.join(', ')}.`);
+            core.status = w;
+            return;
+        }
         default:
             if (normKey.startsWith('emits_')) {
                 const m = normKey.slice(6).match(/^([a-z0-9]+)(?:_(.+))?$/);

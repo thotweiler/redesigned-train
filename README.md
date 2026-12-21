@@ -6,13 +6,15 @@ message that caused it, so swipes, edits, deletes and branches keep it right aut
 Before the narrator writes, it adds a few short factual lines to the prompt, under a hard token
 cap.
 
-**Version 0.5.12.** Since 0.5.0, an optional second model, picked from your Connection Profiles (the
+**Version 0.5.13.** Since 0.5.0, an optional second model, picked from your Connection Profiles (the
 utility call), reads each message you send before the narrator writes, so you can ask for characters
 in plain English; 0.5.1 to 0.5.4 make its instructions clearer, turn its thinking off, show it
 only the setting words you actually use, and let a setting file mark places built for their owner.
 0.5.5 tracks who is where: who is in the scene, each character's status and whereabouts, changes the
 story makes to characters, names the story gives to unnamed people, and SillyTavern group chats; 0.5.6
-to 0.5.12 make its instructions about those clearer. A setting can use any mix of three files, or none:
+to 0.5.12 make its instructions about those clearer. 0.5.13 adds time skips, scene mode, changes the
+story makes to places, contradiction flags, and a gate that keeps lorebook memories about absent
+characters out of the prompt. A setting can use any mix of three files, or none:
 
 - **Dice cast** (character generator): species, body plans, traits, word lists, variants and what
   you can ask for. It holds no characters; characters are what rolling it makes, kept per chat.
@@ -34,7 +36,7 @@ What you get:
   times out, the narrator writes as normal and the log says why. The call sends its own max tokens,
   temperature and reasoning effort (none, so the model answers without thinking first), over the
   profile's preset. **Run prompt evals** checks how
-  well your utility model reads 19 stored test messages, sending each 3 times. With no utility profile, everything else
+  well your utility model reads 24 stored test messages, sending each 3 times. With no utility profile, everything else
   works and you ask for characters in the panel.
 - **Who is where** (new in 0.5.5). The utility call also reports who is in the scene, how each of
   them feels (a strong feeling, or calm), each character's status (active, away, missing, captured, dead) and whereabouts, changes
@@ -45,6 +47,22 @@ What you get:
   not, and given a status and whereabouts by hand. Group chats work: each member card is a character,
   muted members are not in the scene, and only the first reply with a HUD after your message sets the
   time and place.
+- **Time skips, scene mode and places that change** (new in 0.5.13). The utility call reports a
+  time skip ("three hours later"), so the clock's jump is not flagged as a time problem; the kind of
+  scene (intimate, personal, social, active, transition), which later modules use; and a change the
+  story makes to a place: damaged or destroyed, the lights out, a window smashed open. Number changes
+  to a place (its size, its doors) are made by hand in the panel. **Save to setting** copies a changed
+  place back to the setting's library only when you click it.
+- **Contradiction flags** (new in 0.5.13). When a reply disagrees with the record (a dead or absent
+  character acts, someone turns up where their whereabouts or schedule says they are not, a major
+  character walks in with no reason, someone is in two places, a stated height or weight is more than
+  10% off), the panel shows a flag with **Update the state** or **Keep the state**. Nothing changes
+  until you choose, and a dead character is never brought back by a flag. A reason in your message,
+  the character's schedule, or the character's `home` key raises no flag.
+- **The lorebook gate** (new in 0.5.13). A lorebook entry about a character (a MemoryBooks memory
+  from this chat, or any entry with a `[with:Name]` or `[at:Place]` marker in its title) is kept out
+  of the prompt unless one of its characters is in the scene or named, or its place is the current
+  space. Story Engine never makes an entry fire and never writes into a lorebook.
 
 - **Files and features.** The panel lists which files the chat has and, for each feature,
   whether it works or which file it still needs.
@@ -86,9 +104,8 @@ What you get:
   narrator is being told, and a change log you can undo from. "Copy state + log" copies it all
   for a bug report.
 
-Coming next: a ledger of facts the story established, contradiction flags and time skips (0.5.13);
-then character profiles, scale and space for different body plans,
-relationships, and plot.
+Coming next: character profiles (outfits, gear, conditions, items) and secrets; then scale and space
+for different body plans, relationships, and plot.
 
 ## Requirements
 
