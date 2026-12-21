@@ -27,10 +27,10 @@ const STATUS_DEFINITIONS = 'active: can be in scenes. away: elsewhere by choice.
 
 /** The prompt entries of the presence fields (U-15). */
 export const PRESENCE_PROMPTS = Object.freeze({
-    present: '"present": ["<character id>", ...] the full list of characters in the scene after the player\'s new message: the player\'s character and everyone from the character list who is physically there and can see or hear the scene. Report it every time. People who are not in the character list yet are never in it (they are extras or requests).',
+    present: '"present": ["<character id>", ...] the full list of characters in the scene after the player\'s new message: the player\'s character and everyone from the character list who is physically there and can see or hear the scene. Report it every time. A listed extra who is there is in it like anyone else, also one the player promotes or names in this turn. People who are not in the character list yet are never in it: report them in "extras" or "requests".',
     intensity: '"intensity": [{"id": "<character id>", "intensity": "<word>"}] only for a present character whose words or actions in the text show a strong feeling; leave out everyone else, who counts as calm (ordinary feeling). Words: stirred: clearly moved (upset, excited, angry). intense: overwhelmed (rage, panic, elation).',
     status: `"status": [{"characterId": "<id>", "status": "<status>", "cause": "<what happened, one sentence>", "origin": "user" or "narrator"}] when a character's status changes. Statuses: ${STATUS_DEFINITIONS}`,
-    whereabouts: '"whereabouts": [{"characterId": "<id>", "place": "<a library space id, a region id, or a few lowercase words such as at work>", "origin": "user" or "narrator"}] when the text says where a character who is not in the scene is or is going.',
+    whereabouts: '"whereabouts": [{"characterId": "<id>", "place": "<a library space id, a region id, or a few lowercase words such as at work>", "origin": "user" or "narrator"}] when the text says where a character who is not in the scene after the player\'s new message is or is going, including a character the text sends out of the scene to a place it names (leaves for the library: "the library").',
     names: '"names": [{"characterId": "<id>", "name": "<the name>", "origin": "user" or "narrator"}] when the text gives a name to a character listed as "no name yet".',
 });
 
