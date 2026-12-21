@@ -6,13 +6,13 @@ message that caused it, so swipes, edits, deletes and branches keep it right aut
 Before the narrator writes, it adds a few short factual lines to the prompt, under a hard token
 cap.
 
-**Version 0.5.10.** Since 0.5.0, an optional second model, picked from your Connection Profiles (the
+**Version 0.5.11.** Since 0.5.0, an optional second model, picked from your Connection Profiles (the
 utility call), reads each message you send before the narrator writes, so you can ask for characters
 in plain English; 0.5.1 to 0.5.4 make its instructions clearer, turn its thinking off, show it
 only the setting words you actually use, and let a setting file mark places built for their owner.
 0.5.5 tracks who is where: who is in the scene, each character's status and whereabouts, changes the
 story makes to characters, names the story gives to unnamed people, and SillyTavern group chats; 0.5.6
-to 0.5.10 make its instructions about those clearer. A setting can use any mix of three files, or none:
+to 0.5.11 make its instructions about those clearer. A setting can use any mix of three files, or none:
 
 - **Dice cast** (character generator): species, body plans, traits, word lists, variants and what
   you can ask for. It holds no characters; characters are what rolling it makes, kept per chat.
@@ -86,7 +86,7 @@ What you get:
   narrator is being told, and a change log you can undo from. "Copy state + log" copies it all
   for a bug report.
 
-Coming next: a ledger of facts the story established, contradiction flags and time skips (0.5.11);
+Coming next: a ledger of facts the story established, contradiction flags and time skips (0.5.12);
 then character profiles, scale and space for different body plans,
 relationships, and plot.
 
